@@ -58,6 +58,7 @@ type Profile struct {
 	JavaScript         bool     `yaml:"javascript" json:"javascript"`
 	Headless           bool     `yaml:"headless" json:"headless"`
 	ExpandHosts        int      `yaml:"expand_hosts" json:"expand_hosts"`
+	FollowURLs         int      `yaml:"follow_urls" json:"follow_urls"`
 }
 
 // Program holds per-program ceilings and request headers.
@@ -102,11 +103,11 @@ func Default() Config {
 		Output: Output{Dir: "results", Layout: LayoutFlat, ByTool: true},
 		Profiles: map[string]Profile{
 			"quick": {Tools: []string{"katana", "urlfinder"}, Depth: 2, Concurrency: 5, RatePerHost: 5, RateTotal: 20,
-				MaxRequestsPerHost: 500, Timeout: Duration(5 * time.Minute), Retries: 1, ExpandHosts: 2},
+				MaxRequestsPerHost: 500, Timeout: Duration(5 * time.Minute), Retries: 1, ExpandHosts: 2, FollowURLs: 20},
 			"standard": {Tools: all, Depth: 3, Concurrency: 10, RatePerHost: 10, RateTotal: 50,
-				MaxRequestsPerHost: 5000, Timeout: Duration(20 * time.Minute), Retries: 2, JavaScript: true, ExpandHosts: 10},
+				MaxRequestsPerHost: 5000, Timeout: Duration(20 * time.Minute), Retries: 2, JavaScript: true, ExpandHosts: 10, FollowURLs: 200},
 			"deep": {Tools: all, Depth: 5, Concurrency: 10, RatePerHost: 10, RateTotal: 50,
-				MaxRequestsPerHost: 50000, Timeout: Duration(90 * time.Minute), Retries: 2, JavaScript: true, ExpandHosts: 50},
+				MaxRequestsPerHost: 50000, Timeout: Duration(90 * time.Minute), Retries: 2, JavaScript: true, ExpandHosts: 50, FollowURLs: 2000},
 		},
 	}
 }
@@ -258,6 +259,7 @@ func (p Profile) Validate() error {
 	check(time.Duration(p.Timeout) >= 10*time.Second && time.Duration(p.Timeout) <= 24*time.Hour, "timeout must be between 10s and 24h")
 	check(p.Retries >= 0 && p.Retries <= 10, "retries must be between 0 and 10")
 	check(p.ExpandHosts >= 0 && p.ExpandHosts <= 10000, "expand_hosts must be between 0 and 10000")
+	check(p.FollowURLs >= 0 && p.FollowURLs <= 100000, "follow_urls must be between 0 and 100000")
 	return errors.Join(errs...)
 }
 

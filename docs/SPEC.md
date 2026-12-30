@@ -173,9 +173,9 @@ A resumed job must satisfy both the scope revision it started with and the curre
 
 ### Limits
 
-- URLFinder queries third-party archives, not the target, so it does not use the proxy. Its results are scope-checked.
+- URLFinder queries third-party archives, not the target, so it does not use the scope proxy. Its results are scope-checked. Its requests pass through a separate loopback relay that notes which archives fail, because URLFinder does not say so. The relay verifies the archives' certificates and applies no scope.
 - The proxy speaks HTTP/1.1 and refuses WebSocket upgrades.
-- Program headers and rate limits do not apply to URLFinder. It uses the operator's `HTTPS_PROXY` when set.
+- Program headers and rate limits do not apply to URLFinder. The relay uses the operator's `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` when set.
 - ORCA does not sandbox the tool at operating system level. A tool that ignored both its proxy flag and the environment could connect directly. Network namespaces are a Phase 5 item.
 
 ## 7. Tool adapters
@@ -199,7 +199,7 @@ The shared runner does everything else: detection, process groups, timeout, canc
 |---|---|---|---|
 | Katana | 1.9.0 | `-jsonl` without bodies | User config file replaced by an empty one, so runs are reproducible; `-disable-unique-filter` is set because Katana otherwise drops URLs whose page body equals an earlier one |
 | GoSpider | 1.1.6 | `--json` | Prints plain `[url] - [code-N]` lines even in JSON mode; labels links as `form`; exits when the host has no registrable domain, so names such as `localhost` are refused |
-| URLFinder | 0.0.3 | `-jsonl -cs` | Exits successfully when an archive fails, so its warnings are parsed and shown; prints only when finished, so it gets a `-max-time` below ORCA's timeout; URL-decodes Wayback results, so originals can be lossy |
+| URLFinder | 0.0.3 | `-jsonl -cs` | Exits successfully when an archive fails, and hides most failures, so the relay reports them; prints only when finished, so it gets a `-max-time` below ORCA's timeout; URL-decodes Wayback results, so originals can be lossy |
 
 ## 8. Job and task lifecycle
 
@@ -222,6 +222,8 @@ task: queued -> running -> completed
 - The running process renews a lease on the job. If it crashes, the lease expires and `orca jobs resume` re-queues only unfinished tasks.
 - Ctrl-C stops the tools, saves what they produced and pauses the job.
 - Hosts are expanded in waves. When all tasks finish, new in-scope hosts are ranked (seen by an active crawler first, then by number of tools, then by name) and the first N are scheduled. This keeps selection independent of timing.
+- Links between hosts are opened after that. A crawl stays on one host, so an in-scope link it finds to another host may never be opened by that host's own crawl. ORCA schedules such links once no new hosts remain, sorted by host and URL, up to `follow_urls` and at most 5 parameter variants per endpoint. Static files are skipped. The proxy answers pages the run already opened with an empty response, so they are not requested again.
+- If no archive answers, the URLFinder task fails and is retried, and the run ends as partially completed. If only some archives fail, the task completes with a warning.
 
 ## 9. Profiles
 
@@ -236,6 +238,7 @@ task: queued -> running -> completed
 | Task timeout | 5 min | 20 min | 90 min |
 | JavaScript parsing | off | on | on |
 | Hosts expanded | 2 | 10 | 50 |
+| Links between hosts opened | 20 | 200 | 2000 |
 | Retries | 1 | 2 | 2 |
 
 These are conservative starting values, not benchmarked optima. Continuous recon is a schedule on top of a profile **[P4]**. Program settings in the config file act as ceilings that no profile or flag can raise.

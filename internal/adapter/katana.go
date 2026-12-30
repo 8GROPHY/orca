@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -44,12 +45,20 @@ func (katana) Validate(s Spec) error {
 	return nil
 }
 
+// seedLines lists the seeds one per line.
+func (s Spec) seedLines() string {
+	if len(s.URLs) > 0 {
+		return strings.Join(s.URLs, "\n") + "\n"
+	}
+	return s.Seed + "\n"
+}
+
 func (katana) Command(s Spec) ([]string, error) {
 	// -list splits its argument at commas but reads files line by line, so the
 	// seed goes into a file. An empty config file keeps the user's own Katana
 	// defaults from changing results.
 	seeds := filepath.Join(s.WorkDir, "seeds.txt")
-	if err := os.WriteFile(seeds, []byte(s.Seed+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(seeds, []byte(s.seedLines()), 0o600); err != nil {
 		return nil, err
 	}
 	conf := filepath.Join(s.WorkDir, "katana.yaml")
@@ -73,7 +82,7 @@ func (katana) Command(s Spec) ([]string, error) {
 	if s.JavaScript {
 		args = append(args, "-js-crawl")
 	}
-	if s.Depth >= 3 { // Katana documents 3 as the minimum for known files
+	if s.Depth >= 3 && len(s.URLs) == 0 { // Katana documents 3 as the minimum for known files
 		args = append(args, "-known-files", "all")
 	}
 	if s.Headless {

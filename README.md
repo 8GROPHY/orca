@@ -63,7 +63,7 @@ orca results export --run RUN_ID --tool katana --javascript --output-dir ./js
 - **Private addresses** are refused, even for in-scope names, unless a CIDR rule such as `10.0.0.0/8` is in scope.
 - **Secrets:** exports replace credentials and sensitive parameter values with `REDACTED`. `--include-secrets` turns that off. The database keeps the originals and is readable only by you.
 - **Observed status codes** come from responses ORCA saw itself. URLs without `observed` were found but not requested.
-- **Exit codes:** 0 success, 1 failure, 2 usage error, 3 partially completed, 4 nothing in scope, 130 interrupted.
+- **Exit codes:** 0 success, 1 failure, 2 usage error, 3 partially completed (for example, no web archive answered; see `orca jobs status RUN`), 4 nothing in scope, 130 interrupted.
 
 Configuration is optional. See [configs/orca.example.yaml](configs/orca.example.yaml) for profiles, rate ceilings and required headers.
 

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,7 +24,7 @@ func (gospider) Mode() Mode            { return Active }
 func (gospider) VersionArgs() []string { return []string{"--version"} }
 
 func (gospider) RequiredFlags() []string {
-	return []string{"site", "json", "depth", "concurrent", "timeout", "proxy", "js", "robots", "sitemap"}
+	return []string{"site", "sites", "threads", "json", "depth", "concurrent", "timeout", "proxy", "js", "robots", "sitemap"}
 }
 
 var gospiderVersionRE = regexp.MustCompile(`Version:\s*(v[0-9][0-9A-Za-z.+-]*)`)
@@ -51,16 +53,24 @@ func (gospider) Command(s Spec) ([]string, error) {
 	if u, err := url.Parse(seed); err == nil && (u.Path == "/" || u.Path == "") && u.RawQuery == "" {
 		seed, root = strings.TrimSuffix(seed, "/"), true
 	}
-	return []string{
-		"--site", seed, "--json",
+	input := []string{"--site", seed}
+	if len(s.URLs) > 0 {
+		file := filepath.Join(s.WorkDir, "seeds.txt")
+		if err := os.WriteFile(file, []byte(s.seedLines()), 0o600); err != nil {
+			return nil, err
+		}
+		input, root = []string{"--sites", file, "--threads", "1"}, false
+	}
+	return append(input,
+		"--json",
 		"--depth", strconv.Itoa(s.Depth),
 		"--concurrent", strconv.Itoa(s.Concurrency),
 		"--timeout", "30",
 		"--proxy", s.ProxyURL,
-		"--js=" + strconv.FormatBool(s.JavaScript),
-		"--robots=" + strconv.FormatBool(root),
-		"--sitemap=" + strconv.FormatBool(root && s.Depth >= 3),
-	}, nil
+		"--js="+strconv.FormatBool(s.JavaScript),
+		"--robots="+strconv.FormatBool(root),
+		"--sitemap="+strconv.FormatBool(root && s.Depth >= 3),
+	), nil
 }
 
 // GoSpider prints this plain form even in JSON mode for files its JavaScript

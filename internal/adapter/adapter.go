@@ -28,14 +28,15 @@ const (
 
 // Spec describes one execution.
 type Spec struct {
-	Seed        string // URL for active tools, hostname for passive ones
+	Seed        string   // URL for active tools, hostname for passive ones
+	URLs        []string // when set, open all of these on one host instead of Seed
 	Depth       int
 	Concurrency int
 	RatePerSec  int
 	Timeout     time.Duration
 	JavaScript  bool
 	Headless    bool
-	ProxyURL    string // scope proxy for active tools, optional upstream proxy for passive ones
+	ProxyURL    string // scope proxy for active tools, archive relay for passive ones
 	WorkDir     string // private temporary directory
 	Env         []string
 }

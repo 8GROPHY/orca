@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"net"
 	"net/http"
 	"net/netip"
@@ -54,8 +55,10 @@ type Gate struct {
 	transport *http.Transport
 	ca        *authority
 
-	mu    sync.Mutex
-	hosts map[string]*hostState
+	mu     sync.Mutex
+	hosts  map[string]*hostState
+	seed   maphash.Seed
+	opened map[uint64]struct{} // hashes of URLs that were answered
 }
 
 type hostState struct {
@@ -69,7 +72,7 @@ func NewGate(cfg GateConfig) (*Gate, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &Gate{cfg: cfg, ca: ca, hosts: map[string]*hostState{}, total: newLimiter(cfg.RateTotal)}
+	g := &Gate{cfg: cfg, ca: ca, hosts: map[string]*hostState{}, seed: maphash.MakeSeed(), opened: map[uint64]struct{}{}, total: newLimiter(cfg.RateTotal)}
 	g.transport = &http.Transport{
 		Proxy:       nil,
 		DialContext: g.dial,
@@ -187,6 +190,23 @@ type Hooks struct {
 	Observe  func(model.Observation)
 	Redirect func(from, to urlx.URL)
 	Blocked  func(kind, rawURL, detail string)
+	// OnlyNew, when not nil, answers requests for pages the run has already
+	// opened with an empty 204, except for the listed URLs. Such answers do not
+	// come from the target and are never observed or counted.
+	OnlyNew map[string]bool
+}
+
+func (g *Gate) wasOpened(u urlx.URL) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, ok := g.opened[maphash.String(g.seed, u.Normalized)]
+	return ok
+}
+
+func (g *Gate) markOpened(u urlx.URL) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.opened[maphash.String(g.seed, u.Normalized)] = struct{}{}
 }
 
 // Do sends one request if policy allows it. rawURL is the exact URL text that
@@ -214,6 +234,9 @@ func (g *Gate) Do(req *http.Request, rawURL string, hooks Hooks) (*http.Response
 	}
 	if req.Header.Get("Upgrade") != "" {
 		return block(BlockWebSocket, "protocol upgrades are not supported")
+	}
+	if hooks.OnlyNew != nil && !hooks.OnlyNew[u.Normalized] && g.wasOpened(u) {
+		return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}, nil
 	}
 	limiter, ok := g.reserve(u.Host)
 	if !ok {
@@ -246,6 +269,7 @@ func (g *Gate) Do(req *http.Request, rawURL string, hooks Hooks) (*http.Response
 		}
 		return nil, err
 	}
+	g.markOpened(u)
 	if hooks.Observe != nil {
 		ct, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
 		hooks.Observe(model.Observation{URL: u, Method: req.Method, Status: resp.StatusCode, ContentType: strings.ToLower(strings.TrimSpace(ct))})

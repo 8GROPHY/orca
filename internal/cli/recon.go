@@ -299,10 +299,19 @@ func (a *app) engine(s store.Store, r engine.Runner) *engine.Engine {
 			case t.Stats.BudgetHit:
 				note = " (request budget reached)"
 			}
-			fmt.Fprintf(a.err, "  %-9s %-9s %s  %d findings, %d requests%s\n", t.State, t.Tool, urlx.Redact(t.Seed), t.Stats.Findings, t.Stats.Requests, note)
+			fmt.Fprintf(a.err, "  %-9s %-9s %s  %d findings, %d requests%s\n", t.State, t.Tool, seedLabel(t), t.Stats.Findings, t.Stats.Requests, note)
 		}
 	}
 	return e
+}
+
+// seedLabel names what a task started from.
+func seedLabel(t model.Task) string {
+	s := urlx.Redact(t.Seed)
+	if n := len(t.URLs); n > 1 {
+		s += fmt.Sprintf(" and %d more links", n-1)
+	}
+	return s
 }
 
 type runReport struct {
@@ -379,6 +388,9 @@ func (a *app) printReport(r runReport) {
 		blocked += n
 	}
 	fmt.Fprintf(w, "  Requests      %d sent, %d blocked\n", st.Requests, blocked)
+	if st.Warnings > 0 {
+		fmt.Fprintf(w, "  Warnings      %d tasks had problems with a source, so results may be missing\n", st.Warnings)
+	}
 	fmt.Fprintf(w, "  Out of scope  %d URLs recorded, not crawled\n", st.OutOfScope)
 	if r.Output != "" {
 		fmt.Fprintf(w, "  Results       %s\n", r.Output)

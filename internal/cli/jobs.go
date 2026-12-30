@@ -60,7 +60,7 @@ func (a *app) jobsCmd() *cobra.Command {
 					return err
 				}
 				for i := range tasks {
-					tasks[i].Seed = urlx.Redact(tasks[i].Seed)
+					tasks[i].Seed = seedLabel(tasks[i])
 				}
 				if a.json {
 					return a.printJSON(map[string]any{"job": j, "tasks": tasks, "stats": st})

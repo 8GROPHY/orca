@@ -1,8 +1,12 @@
 package store
 
-const schemaVersion = 1
+// migrations are applied in order. Never edit a released one; append instead.
+var migrations = []string{schemaV1, `
+ALTER TABLE discoveries ADD COLUMN cross_host INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN urls TEXT NOT NULL DEFAULT '[]';
+`}
 
-const schema = `
+const schemaV1 = `
 CREATE TABLE programs (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
   scope_revision INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL

@@ -453,3 +453,62 @@ func TestResultsDoNotDependOnWorkersOrLayout(t *testing.T) {
 		}
 	}
 }
+
+// crossHost scripts a site where example.test links to api.example.test.
+func crossHost(t *testing.T, follow int) (*fixture, model.Job, func() [][]string) {
+	f := newFixture(t, "!http://api.example.test/private")
+	api := strings.Replace(f.base, "example.test", "api.example.test", 1)
+	f.setScope("example.test", "*.example.test", "127.0.0.1", "!"+api+"/private")
+	var mu sync.Mutex
+	var followed [][]string
+	f.runner.fn = func(_ context.Context, _ string, s adapter.Spec, _ int, emit func(string) error) (adapter.Result, error) {
+		links := []string{}
+		switch {
+		case len(s.URLs) > 0:
+			mu.Lock()
+			var paths []string
+			for _, u := range s.URLs {
+				paths = append(paths, strings.TrimPrefix(u, api))
+			}
+			followed = append(followed, paths)
+			mu.Unlock()
+			links = append(links, api+"/same-host")
+		case strings.HasPrefix(s.Seed, f.base):
+			links = append(links, api+"/a", api+"/b?id=1", api+"/logo.png", api+"/private/x", api+"/", "https://out.test/x", f.base+"/own")
+		}
+		for _, l := range links {
+			if err := emit(l); err != nil {
+				return adapter.Result{}, err
+			}
+		}
+		return adapter.Result{}, nil
+	}
+	p := config.Default().Profiles["standard"]
+	p.Tools, p.ExpandHosts, p.FollowURLs, p.RatePerHost, p.RateTotal, p.Retries = []string{"katana"}, 0, follow, 1000, 10000, 0
+	j, _, err := f.engine.Create(t.Context(), Request{Program: f.prog, ProfileName: "test", Profile: p,
+		Resolve: map[string]string{"example.test": "127.0.0.1", "api.example.test": "127.0.0.1"},
+		Targets: []model.Target{target.Parse(f.base + "/"), target.Parse(api + "/")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, j, func() [][]string { mu.Lock(); defer mu.Unlock(); return followed }
+}
+
+func TestLinksBetweenHostsAreOpened(t *testing.T) {
+	for _, c := range []struct {
+		limit int
+		want  [][]string
+	}{{10, [][]string{{"/a", "/b?id=1"}}}, {1, [][]string{{"/a"}}}, {0, nil}} {
+		f, j, followed := crossHost(t, c.limit)
+		if st := f.run(t.Context(), j.ID); st != model.JobCompleted {
+			t.Fatalf("state %s", st)
+		}
+		// Not followed: seeds, static files, excluded paths, other domains, same-host links.
+		if got := followed(); !slices.EqualFunc(got, c.want, slices.Equal[[]string]) {
+			t.Errorf("limit %d: followed %q, want %q", c.limit, got, c.want)
+		}
+		if f.hits["/private/x"] != 0 {
+			t.Error("an excluded path was requested")
+		}
+	}
+}

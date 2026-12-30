@@ -41,8 +41,12 @@ func addTasks(ctx context.Context, tx *sql.Tx, jobSeq int64, targets []model.Tar
 		}
 	}
 	for _, t := range tasks {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO tasks(job, tool, seed, state) VALUES(?,?,?,?) ON CONFLICT DO NOTHING`,
-			jobSeq, t.Tool, t.Seed, string(model.TaskQueued)); err != nil {
+		urls, err := json.Marshal(append([]string{}, t.URLs...))
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tasks(job, tool, seed, state, urls) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`,
+			jobSeq, t.Tool, t.Seed, string(model.TaskQueued), string(urls)); err != nil {
 			return err
 		}
 	}
@@ -83,16 +87,16 @@ func (s *SQLite) Targets(ctx context.Context, jobSeq int64) ([]model.Target, err
 		}, jobSeq)
 }
 
-const taskCols = "id, job, tool, seed, state, attempts, started_at, finished_at, stats, error"
+const taskCols = "id, job, tool, seed, state, attempts, started_at, finished_at, stats, error, urls"
 
 func scanTask(sc interface{ Scan(...any) error }) (t model.Task, err error) {
 	var started, finished sql.NullInt64
-	var stats string
-	if err = sc.Scan(&t.ID, &t.JobSeq, &t.Tool, &t.Seed, &t.State, &t.Attempts, &started, &finished, &stats, &t.Error); err != nil {
+	var stats, urls string
+	if err = sc.Scan(&t.ID, &t.JobSeq, &t.Tool, &t.Seed, &t.State, &t.Attempts, &started, &finished, &stats, &t.Error, &urls); err != nil {
 		return t, err
 	}
 	t.StartedAt, t.FinishedAt = nullTime(started), nullTime(finished)
-	return t, json.Unmarshal([]byte(stats), &t.Stats)
+	return t, errors.Join(json.Unmarshal([]byte(stats), &t.Stats), json.Unmarshal([]byte(urls), &t.URLs))
 }
 
 // Tasks implements Store.

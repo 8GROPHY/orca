@@ -93,6 +93,7 @@ type Task struct {
 	JobSeq     int64     `json:"-"`
 	Tool       string    `json:"tool"`
 	Seed       string    `json:"seed"`
+	URLs       []string  `json:"-"` // all seeds of a follow-up task, starting with Seed
 	State      TaskState `json:"state"`
 	Attempts   int       `json:"attempts"`
 	StartedAt  time.Time `json:"started_at,omitzero"`
@@ -126,6 +127,9 @@ type Discovery struct {
 	Source string // where the tool found it, for example "body" or "waybackarchive"
 	Parent string
 	Seen   time.Time
+	// CrossHost marks a URL reported by a crawl of a different host. That
+	// crawl never opens it, so the engine may have to.
+	CrossHost bool
 }
 
 // Observation is a real HTTP response seen by the scope proxy.

@@ -54,8 +54,10 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "User-agent: *\nDisallow: /from-robots\n")
 	case "api.example.test/":
 		html(`<a href="/v1/orders">o</a>`)
+	case "api.example.test/v1/users": // linked from example.test only
+		html(`<a href="/v1/deep">d</a> <a href="https://out.test/from-users">o</a>`)
 	case "example.test/login", "example.test/search", "example.test/cb", "example.test/from-robots", "example.test/api/v2/profile",
-		"api.example.test/v1/users", "api.example.test/v1/orders", "api.example.test/v1/accounts", "shop.other.test/", "shop.other.test/cart":
+		"api.example.test/v1/deep", "api.example.test/v1/orders", "api.example.test/v1/accounts", "shop.other.test/", "shop.other.test/cart":
 		html("ok")
 	default:
 		http.NotFound(w, r)
@@ -148,12 +150,18 @@ func TestRealTools(t *testing.T) {
 	}
 	code, out := run("example.test\nhttps://shop.other.test/\nhttps://out.test/\n", "--json", "recon", "--program", "acme",
 		"--input", "-", "--profile", "e2e", "--tree")
-	if code != 0 {
-		t.Fatalf("recon exit code %d", code)
+	// No archive answers for other.test, which must not pass for a clean result.
+	if code != 3 {
+		t.Fatalf("recon exit code %d, want 3 (partially completed)", code)
 	}
 	var rep struct{ Run, Output string }
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatal(err)
+	}
+
+	if _, status := run("", "jobs", "status", rep.Run); !strings.Contains(status, "no archive answered") ||
+		!strings.Contains(status, "answered HTTP 502") {
+		t.Error("the archive failure is not shown in jobs status")
 	}
 
 	// Scenario 3: nothing out of scope received a single request.
@@ -164,7 +172,7 @@ func TestRealTools(t *testing.T) {
 			t.Errorf("out-of-scope request reached the site: %s", h)
 		}
 	}
-	for _, h := range []string{"example.test/robots.txt", "api.example.test/v1/orders"} {
+	for _, h := range []string{"example.test/robots.txt", "api.example.test/v1/orders", "api.example.test/v1/users", "api.example.test/v1/deep"} {
 		if s.hits[h] == 0 {
 			t.Errorf("%s was never requested", h)
 		}

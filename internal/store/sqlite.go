@@ -68,16 +68,15 @@ func (s *SQLite) migrate(ctx context.Context) error {
 		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
 			return err
 		}
-		switch {
-		case v == schemaVersion:
-			return nil
-		case v > schemaVersion:
-			return fmt.Errorf("schema version %d is newer than this ORCA supports (%d)", v, schemaVersion)
+		if v > len(migrations) {
+			return fmt.Errorf("schema version %d is newer than this ORCA supports (%d)", v, len(migrations))
 		}
-		if _, err := tx.ExecContext(ctx, schema); err != nil {
-			return err
+		for ; v < len(migrations); v++ {
+			if _, err := tx.ExecContext(ctx, migrations[v]); err != nil {
+				return fmt.Errorf("migrate to schema version %d: %w", v+1, err)
+			}
 		}
-		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion))
+		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", v))
 		return err
 	})
 }
@@ -279,8 +278,8 @@ func ingest(ctx context.Context, tx *sql.Tx, jobSeq, programID int64, b model.Ba
 		RETURNING id`)
 	putAsset := prep(`INSERT INTO assets VALUES(?,?,?,?,?)
 		ON CONFLICT DO UPDATE SET first_seen=min(first_seen, excluded.first_seen), last_seen=max(last_seen, excluded.last_seen)`)
-	putDisc := prep(`INSERT INTO discoveries VALUES(?,?,?,?,?,?,?,?)
-		ON CONFLICT DO UPDATE SET first_seen=min(first_seen, excluded.first_seen), last_seen=max(last_seen, excluded.last_seen),
+	putDisc := prep(`INSERT INTO discoveries VALUES(?,?,?,?,?,?,?,?,?)
+		ON CONFLICT DO UPDATE SET cross_host=max(cross_host, excluded.cross_host), first_seen=min(first_seen, excluded.first_seen), last_seen=max(last_seen, excluded.last_seen),
 		parent=CASE WHEN parent='' THEN excluded.parent WHEN excluded.parent='' THEN parent ELSE min(parent, excluded.parent) END`)
 	putObs := prep(`INSERT INTO observations VALUES(?,?,?,?,?)
 		ON CONFLICT DO UPDATE SET content_type=max(content_type, excluded.content_type)`)
@@ -311,7 +310,7 @@ func ingest(ctx context.Context, tx *sql.Tx, jobSeq, programID int64, b model.Ba
 				return err
 			}
 		}
-		if _, err := putDisc.ExecContext(ctx, jobSeq, id, d.Tool, d.Source, d.URL.Original, d.Parent, seen, seen); err != nil {
+		if _, err := putDisc.ExecContext(ctx, jobSeq, id, d.Tool, d.Source, d.URL.Original, d.Parent, seen, seen, d.CrossHost); err != nil {
 			return err
 		}
 	}
@@ -345,6 +344,32 @@ func (s *SQLite) CandidateHosts(ctx context.Context, jobSeq int64, activeTools [
 		ORDER BY max(d.tool IN (SELECT value FROM json_each(?2))) DESC, count(DISTINCT d.tool) DESC, u.host`,
 		func(sc interface{ Scan(...any) error }) (h string, err error) { err = sc.Scan(&h); return h, err },
 		jobSeq, string(tools))
+}
+
+// CandidateURLs implements Store.
+func (s *SQLite) CandidateURLs(ctx context.Context, jobSeq int64) ([]string, error) {
+	return collect(ctx, s.r, `WITH linked AS (
+			SELECT DISTINCT u.id, u.normalized, u.endpoint, u.host FROM discoveries d JOIN urls u ON u.id=d.url_id
+			WHERE d.job=?1 AND d.cross_host=1),
+		ranked AS (SELECT *, row_number() OVER (PARTITION BY endpoint ORDER BY normalized) AS n FROM linked)
+		SELECT normalized FROM ranked r WHERE n<=?2
+			AND NOT EXISTS (SELECT 1 FROM observations o WHERE o.job=?1 AND o.url_id=r.id)
+			AND EXISTS (SELECT 1 FROM targets t WHERE t.job=?1 AND t.host=r.host AND t.accepted)
+			AND normalized NOT IN (SELECT seed FROM tasks WHERE job=?1)
+			AND normalized NOT IN (SELECT j.value FROM tasks t, json_each(t.urls) j WHERE t.job=?1)
+		ORDER BY host, normalized`,
+		func(sc interface{ Scan(...any) error }) (u string, err error) { err = sc.Scan(&u); return u, err },
+		jobSeq, maxVariantsPerEndpoint)
+}
+
+// maxVariantsPerEndpoint keeps one endpoint with many parameter values from
+// using up the follow-up limit. All variants stay recorded.
+const maxVariantsPerEndpoint = 5
+
+// CountFollowed implements Store.
+func (s *SQLite) CountFollowed(ctx context.Context, jobSeq int64) (n int, err error) {
+	err = s.r.QueryRowContext(ctx, "SELECT count(DISTINCT j.value) FROM tasks t, json_each(t.urls) j WHERE t.job=?", jobSeq).Scan(&n)
+	return n, err
 }
 
 // EachURL implements Store.

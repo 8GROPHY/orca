@@ -42,7 +42,7 @@ func (urlfinder) Command(s Spec) ([]string, error) {
 		"-field-scope", "rdn", // ORCA applies the real scope to the results
 		"-timeout", "30", "-max-time", strconv.Itoa(minutes),
 	}
-	if s.ProxyURL != "" { // URLFinder ignores the proxy environment variables
+	if s.ProxyURL != "" { // it ignores the proxy environment variables
 		args = append(args, "-proxy", s.ProxyURL)
 	}
 	return args, nil

@@ -69,6 +69,11 @@ type Store interface {
 	Ingest(ctx context.Context, jobSeq, programID int64, b model.Batch) error
 	// CandidateHosts lists discovered hosts that are not yet targets, best first.
 	CandidateHosts(ctx context.Context, jobSeq int64, activeTools []string) ([]string, error)
+	// CandidateURLs lists in-scope URLs that were linked from another host and
+	// not opened yet, ordered by host and URL.
+	CandidateURLs(ctx context.Context, jobSeq int64) ([]string, error)
+	// CountFollowed returns how many such URLs were already scheduled.
+	CountFollowed(ctx context.Context, jobSeq int64) (int, error)
 	// CountExpanded returns how many discovered hosts were already scheduled.
 	CountExpanded(ctx context.Context, jobSeq int64) (int, error)
 

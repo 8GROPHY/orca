@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -199,5 +200,31 @@ func TestScopeRevisions(t *testing.T) {
 	old, err := s.Scope(t.Context(), p.ID, 1)
 	if err != nil || len(old.Rules) != 1 {
 		t.Fatalf("old revision %+v %v", old, err)
+	}
+}
+
+func TestVersion1DatabaseIsUpgraded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orca.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(schemaV1 + "; INSERT INTO programs(name, created_at) VALUES('old', 1); PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	for range 2 { // the second open must find nothing to do
+		s, err := OpenSQLite(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v int
+		if err := s.r.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != len(migrations) {
+			t.Fatalf("version %d, %v", v, err)
+		}
+		if _, err := s.Program(t.Context(), "old"); err != nil {
+			t.Fatalf("existing data: %v", err)
+		}
+		s.Close()
 	}
 }

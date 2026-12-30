@@ -18,6 +18,7 @@ import (
 	"orca/internal/scope"
 	"orca/internal/store"
 	"orca/internal/target"
+	"orca/internal/urlx"
 )
 
 // execution is the in-memory state of one running job.
@@ -213,8 +214,74 @@ func (x *execution) loop(ctx context.Context) error {
 	}
 }
 
-// expand schedules in-scope hosts discovered by the finished wave.
+// expand schedules what the finished wave discovered: first new in-scope
+// hosts, then links to known hosts that no crawl of those hosts has opened.
 func (x *execution) expand(ctx context.Context) (bool, error) {
+	if more, err := x.expandHosts(ctx); more || err != nil {
+		return more, err
+	}
+	return x.followLinks(ctx)
+}
+
+// maxURLsPerTask bounds how much work one timeout or retry affects.
+const maxURLsPerTask = 100
+
+// Opening these cannot reveal links.
+var staticExtensions = map[string]bool{
+	"png": true, "jpg": true, "jpeg": true, "gif": true, "webp": true, "svg": true, "ico": true, "bmp": true, "avif": true,
+	"woff": true, "woff2": true, "ttf": true, "otf": true, "eot": true, "css": true, "mp3": true, "mp4": true, "webm": true,
+	"avi": true, "mov": true, "pdf": true, "zip": true, "gz": true, "tar": true, "rar": true, "7z": true, "exe": true, "dmg": true, "iso": true,
+}
+
+func (x *execution) followLinks(ctx context.Context) (bool, error) {
+	used, err := x.Store.CountFollowed(ctx, x.job.Seq)
+	if err != nil || used >= x.profile.FollowURLs {
+		return false, err
+	}
+	candidates, err := x.Store.CandidateURLs(ctx, x.job.Seq)
+	if err != nil {
+		return false, err
+	}
+	var tasks []model.Task
+	var group []string
+	host := ""
+	flush := func() {
+		if len(group) == 0 {
+			return
+		}
+		for _, t := range activeTasks(x.tools, group[0], group[0]) {
+			t.URLs = group
+			tasks = append(tasks, t)
+		}
+		group = nil
+	}
+	for _, raw := range candidates {
+		if used >= x.profile.FollowURLs {
+			break
+		}
+		u, err := urlx.Parse(raw)
+		if err != nil {
+			return false, fmt.Errorf("stored URL is corrupt: %w", err)
+		}
+		if (u.Scheme != "http" && u.Scheme != "https") || staticExtensions[u.Extension()] || !x.gate.Check(u).Allowed {
+			continue
+		}
+		if u.Host != host || len(group) == maxURLsPerTask {
+			flush()
+			host = u.Host
+		}
+		group = append(group, raw)
+		used++
+	}
+	flush()
+	if len(tasks) == 0 {
+		return false, nil
+	}
+	x.Log.Info("opening links found on other hosts", "tasks", len(tasks))
+	return true, x.Store.AddTasks(ctx, x.job.Seq, nil, tasks)
+}
+
+func (x *execution) expandHosts(ctx context.Context) (bool, error) {
 	used, err := x.Store.CountExpanded(ctx, x.job.Seq)
 	if err != nil || used >= x.profile.ExpandHosts {
 		return false, err

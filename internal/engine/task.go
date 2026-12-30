@@ -22,7 +22,7 @@ import (
 // error only when the job as a whole cannot continue.
 func (x *execution) runTask(ctx context.Context, t model.Task) error {
 	start := time.Now()
-	s := &sink{x: x, tool: t.Tool, ctx: context.WithoutCancel(ctx), blocked: map[string]int{}}
+	s := &sink{x: x, tool: t.Tool, host: seedHost(t), ctx: context.WithoutCancel(ctx), blocked: map[string]int{}}
 	res, err := x.execute(ctx, t, s)
 	if ferr := s.flush(); ferr != nil {
 		return fmt.Errorf("store results of %s: %w", t.Tool, ferr)
@@ -37,7 +37,7 @@ func (x *execution) runTask(ctx context.Context, t model.Task) error {
 		Lines: res.Lines, Findings: res.Findings, Unparsed: res.Unparsed, TimedOut: res.TimedOut,
 		Invalid: s.invalid, OutOfScope: s.rejected, Requests: s.requests, Blocked: s.blocked,
 		BudgetHit: s.blocked[proxy.BlockBudget] > 0,
-		CPUMillis: res.CPU.Milliseconds(), MaxRSSKBytes: res.MaxRSSKBytes, Warnings: res.Warnings,
+		CPUMillis: res.CPU.Milliseconds(), MaxRSSKBytes: res.MaxRSSKBytes, Warnings: slices.Concat(s.warnings, res.Warnings),
 	}
 	if err == nil {
 		err = s.verdict(t.Tool, res)
@@ -78,7 +78,16 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res ada
 		return res, errors.Join(err, adapter.ErrPermanent)
 	}
 	// Scope is checked again here because it may have changed since planning.
-	if err := x.checkSeed(t.Seed); err != nil {
+	if len(t.URLs) > 0 {
+		t.URLs = slices.DeleteFunc(t.URLs, func(u string) bool { return x.checkSeed(u) != nil })
+		if len(t.URLs) == 0 {
+			return res, fmt.Errorf("no URL of this task is in scope anymore: %w", adapter.ErrPermanent)
+		}
+		s.onlyNew = map[string]bool{}
+		for _, u := range t.URLs {
+			s.onlyNew[u] = true
+		}
+	} else if err := x.checkSeed(t.Seed); err != nil {
 		return res, err
 	}
 	dir, err := os.MkdirTemp("", "orca-task-")
@@ -89,7 +98,7 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res ada
 
 	p := x.profile
 	spec := adapter.Spec{
-		Seed: t.Seed, Depth: p.Depth, RatePerSec: int(p.RatePerHost),
+		Seed: t.Seed, URLs: t.URLs, Depth: p.Depth, RatePerSec: int(p.RatePerHost),
 		// The proxy delays requests to keep the rate; too many in flight would
 		// only run into the tool's own request timeout.
 		Concurrency: min(p.Concurrency, max(1, int(p.RatePerHost*10))),
@@ -119,20 +128,25 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res ada
 			"SSL_CERT_FILE=" + ca, "SSL_CERT_DIR=" + dir,
 		}
 	} else {
-		// Archives are reached directly or through the operator's own proxy.
-		for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
-			if v := x.Getenv(k); v != "" {
-				spec.ProxyURL = v
-				break
-			}
+		relay, err := proxy.StartRelay(ctx, x.Getenv)
+		if err != nil {
+			return res, err
 		}
-		for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE"} {
-			if v := x.Getenv(k); v != "" {
-				spec.Env = append(spec.Env, k+"="+v)
-			}
-		}
+		defer func() {
+			relay.Close()
+			s.answered, s.warnings = relay.Outcome()
+		}()
+		spec.ProxyURL = relay.URL()
 	}
 	return x.Runner.Run(ctx, t.Tool, spec, s.finding)
+}
+
+// seedHost returns the host a task crawls.
+func seedHost(t model.Task) string {
+	if u, err := urlx.Parse(t.Seed); err == nil {
+		return u.Host
+	}
+	return t.Seed
 }
 
 func (x *execution) checkSeed(seed string) error {
@@ -178,7 +192,12 @@ const batchSize = 250
 type sink struct {
 	x    *execution
 	tool string
+	host string
 	ctx  context.Context // survives interruption, so results are not lost
+
+	onlyNew  map[string]bool // see proxy.Hooks
+	answered int             // archive responses, set when a passive task ends
+	warnings []string
 
 	mu                          sync.Mutex
 	batch                       model.Batch
@@ -212,12 +231,19 @@ func (s *sink) add(u urlx.URL, source, parent string) error {
 			parent = ""
 		}
 	}
-	s.batch.Discoveries = append(s.batch.Discoveries, model.Discovery{URL: u, Tool: s.tool, Source: source, Parent: parent, Seen: time.Now()})
+	s.batch.Discoveries = append(s.batch.Discoveries, model.Discovery{URL: u, Tool: s.tool, Source: source, Parent: parent, Seen: time.Now(),
+		CrossHost: s.active() && u.Host != s.host})
 	return s.maybeFlush()
+}
+
+func (s *sink) active() bool {
+	a, err := adapter.Get(s.tool)
+	return err == nil && a.Mode() == adapter.Active
 }
 
 func (s *sink) hooks() proxy.Hooks {
 	return proxy.Hooks{
+		OnlyNew: s.onlyNew,
 		Request: func() { s.mu.Lock(); s.requests++; s.mu.Unlock() },
 		Observe: func(o model.Observation) {
 			s.mu.Lock()
@@ -275,11 +301,10 @@ func (s *sink) verdict(tool string, res adapter.Result) error {
 	if res.TimedOut && res.Findings == 0 {
 		return fmt.Errorf("%s timed out without results", tool)
 	}
-	if res.Findings == 0 && len(res.Warnings) > 0 {
-		return fmt.Errorf("no results: %s", strings.Join(res.Warnings, ", "))
+	if warnings := slices.Concat(s.warnings, res.Warnings); res.Findings == 0 && s.answered == 0 && len(warnings) > 0 {
+		return fmt.Errorf("no archive answered: %s", strings.Join(warnings, ", "))
 	}
-	if a, err := adapter.Get(tool); err == nil && a.Mode() == adapter.Active &&
-		s.observed == 0 && s.blocked[proxy.BlockBudget] == 0 {
+	if s.active() && s.observed == 0 && s.blocked[proxy.BlockBudget] == 0 {
 		return errors.New("no response from the target")
 	}
 	return nil

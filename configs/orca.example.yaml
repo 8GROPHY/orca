@@ -23,6 +23,8 @@ output:
 profiles:
   # Change one field of a built-in profile.
   quick: {depth: 1}
+  # expand_hosts and follow_urls limit how many discovered hosts, and links
+  # between hosts, a run opens.
   # New profiles start from "standard".
   gentle:
     tools: [katana]

@@ -21,7 +21,9 @@ const maxBody = 16 << 20
 
 // Proxy is a loopback forward proxy serving one task.
 type Proxy struct {
-	gate   *Gate
+	do     func(req *http.Request, rawURL string) (*http.Response, error)
+	ca     *authority
+	limit  int64 // response bytes
 	hooks  Hooks
 	ln     net.Listener
 	srv    *http.Server
@@ -38,11 +40,16 @@ var quiet = log.New(io.Discard, "", 0)
 
 // Start listens on a random loopback port.
 func (g *Gate) Start(ctx context.Context, hooks Hooks) (*Proxy, error) {
+	do := func(r *http.Request, raw string) (*http.Response, error) { return g.Do(r, raw, hooks) }
+	return start(ctx, &Proxy{do: do, ca: g.ca, limit: maxBody, hooks: hooks})
+}
+
+func start(ctx context.Context, p *Proxy) (*Proxy, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
-	p := &Proxy{gate: g, hooks: hooks, ln: ln, conns: map[net.Conn]struct{}{}}
+	p.ln, p.conns = ln, map[net.Conn]struct{}{}
 	p.ctx, p.cancel = context.WithCancel(ctx)
 	p.srv = &http.Server{Handler: http.HandlerFunc(p.serve), ErrorLog: quiet, ReadHeaderTimeout: 30 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return p.ctx }}
@@ -128,7 +135,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 		MinVersion: tls.VersionTLS10,
 		NextProtos: []string{"http/1.1"},
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			return p.gate.ca.leaf(host)
+			return p.ca.leaf(host)
 		},
 	})
 	ln := &singleListener{conn: tc, done: make(chan struct{})}
@@ -170,13 +177,13 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, raw string) {
 		// Go clients move credentials to a header; do not forward them in a URL.
 		r.URL.User = (*url.Userinfo)(nil)
 	}
-	resp, err := p.gate.Do(r, raw, p.hooks)
+	resp, err := p.do(r, raw)
 	if err != nil {
 		panic(http.ErrAbortHandler)
 	}
 	defer resp.Body.Close()
 	stripHopHeaders(resp.Header)
-	if resp.ContentLength > maxBody && r.Method != http.MethodHead {
+	if resp.ContentLength > p.limit && r.Method != http.MethodHead {
 		resp.Header.Del("Content-Length") // truncated below
 	}
 	h := w.Header()
@@ -190,7 +197,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, raw string) {
 		h["Content-Type"] = nil // no sniffing: report what the target sent
 	}
 	w.WriteHeader(resp.StatusCode)
-	if _, err := io.Copy(w, io.LimitReader(resp.Body, maxBody)); err != nil {
+	if _, err := io.Copy(w, io.LimitReader(resp.Body, p.limit)); err != nil {
 		panic(http.ErrAbortHandler)
 	}
 }
