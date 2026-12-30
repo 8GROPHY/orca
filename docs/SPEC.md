@@ -1,0 +1,308 @@
+# ORCA architecture and technical specification
+
+ORCA is one Go binary that runs Katana, GoSpider and URLFinder inside a scope-enforcing sandbox, stores every discovery once with full provenance, and exports the result as a flat or tree-shaped dataset. Phase 1 needs one machine and no services. Phase 2 adds remote workers behind the same task model.
+
+Status: Phase 0 specification. Sections marked **[P1]** are implemented; **[P2]** to **[P5]** are designed here and not built.
+
+## 1. Requirements analysis
+
+What drives the design:
+
+| Requirement | Consequence |
+|---|---|
+| Scope must hold before every request and on redirects | Tool flags are not enough (section 6). All crawler traffic goes through an ORCA proxy that decides per request |
+| Tasks may be delivered more than once | Every write is idempotent; correctness comes from unique keys, not delivery guarantees |
+| Same data gives same output for any worker count | Exports read only from the canonical store, in a total order, with order-independent merges (min/max/set union) |
+| Large datasets | Tool output is streamed line by line, batched, and written before the next batch is read. No stage holds the full dataset |
+| Never fabricate metadata | HTTP status and method come only from responses the proxy saw, never from a tool's claim |
+
+Ambiguities, and how they are resolved:
+
+| Question | Decision |
+|---|---|
+| Does `*.example.com` include `example.com`? | No. Add both rules. This is the conservative reading of common program wording |
+| `orca recon --target X` without `--program` | An implicit program is created whose scope is exactly X. Subdomains need `--include-subdomains` |
+| Job versus reconnaissance session | One run is one job. The run ID names both |
+| How do discovered subdomains get crawled? | Each crawl task stays on one host. ORCA schedules newly found in-scope hosts itself, up to a profile limit |
+| Is an execution timeout a failure? | With results: completed and flagged `timed_out`, so the job is partially completed. Without results: retried |
+
+## 2. Technology stack
+
+| Choice | Why | Rejected |
+|---|---|---|
+| Go | Static binary for VPS deployment, strong subprocess and concurrency control, same ecosystem as all three tools | Rust (slower to iterate, no reuse), Python (deployment and concurrency cost) |
+| SQLite in WAL mode, `modernc.org/sqlite` | No service to run, crash-safe, also serves as the persistent task queue. The pure Go driver keeps cross-compilation trivial | CGO driver (faster, but breaks static cross-builds) |
+| PostgreSQL for the coordinator **[P2]** | Concurrent writers and `SELECT … FOR UPDATE SKIP LOCKED` give a task queue without another service | Redis or Kafka: a second source of truth, with no throughput need that justifies it. Kubernetes: workers are plain processes |
+| HTTPS with JSON for worker traffic **[P2]** | Debuggable, passes through proxies, no code generation | gRPC, unless result streaming measurably needs it |
+| Subprocess adapters | Tool crashes, memory use and versions stay isolated; tools upgrade independently | Importing Katana as a library: couples ORCA to its API and dependency tree |
+
+Libraries: `cobra` (CLI), `yaml` (config), `x/net` (Public Suffix List, IDNA), `x/time` (rate limiting), `modernc.org/sqlite`.
+
+## 3. System architecture
+
+```
+ orca CLI
+    |
+ Engine ----- scope.Policy (checked at every arrow marked *)
+    |
+    |  targets -> normalize -> *scope -> job + tasks (persisted)
+    v
+ Local worker pool --claim--> task --*--> adapter -> tool process
+    |                                                   |
+    |                                            HTTP(S) requests
+    |                                                   v
+    |                                     scope proxy (per task) --*--> target
+    |                                       scope, IP guard, rate limit,
+    |                                       budget, observed responses
+    v
+ stdout lines -> parse -> normalize -> *scope -> batch -> store (dedup by key)
+                                                             |
+                                 wave done: new in-scope hosts -> *new tasks
+                                                             |
+                                                          exporter
+```
+
+Distributed mode **[P2]** splits this at the task boundary. The coordinator owns the store, scheduler and exporter. A worker owns the adapters and the proxy, and re-checks scope from the policy attached to the task.
+
+### Components
+
+| Package | Responsibility |
+|---|---|
+| `internal/cli` | Commands, flags, exit codes, output formatting |
+| `internal/config` | Defaults, YAML, environment, flags; validation; profiles |
+| `internal/scope` | Rule parsing, policy decisions, reserved-address guard |
+| `internal/target` | Input parsing: lists, stdin, previous exports |
+| `internal/urlx` | URL parsing, normalization, registered domain, redaction |
+| `internal/adapter` | Tool interface, process runner, the three adapters |
+| `internal/proxy` | Scope-enforcing forward proxy |
+| `internal/engine` | Job lifecycle, worker pool, retries, host expansion |
+| `internal/store` | Storage interface and SQLite implementation |
+| `internal/export` | Flat and tree layouts, formats, path trees |
+| `internal/model` | Shared types with no dependencies |
+
+Dependencies point one way: `cli` to `engine` and `export`, those to the `store` interface, everything to `model`. SQL exists only in `internal/store`.
+
+## 4. Data model
+
+| Entity | Key | Notes |
+|---|---|---|
+| Program | name | Holds the current scope revision number |
+| ScopeRevision, ScopeRule | program + revision | Immutable full snapshot. Any change creates a revision |
+| Asset | program + host | Registered domain, first and last seen |
+| ReconJob (also the ReconSession) | run ID | Profile snapshot, scope revision, state, owner lease |
+| Target | job + normalized target | Original input preserved, accepted or rejected with a reason |
+| ReconTask | job + tool + seed | State, attempts, timestamps, statistics, error |
+| URLRecord | program + normalized URL | Parsed components, first and last seen |
+| DiscoveryEvent | job + URL + tool + source + original URL | Provenance, including parent URL |
+| Observation | job + URL + method + status | Only from real responses |
+| OutOfScope | job + URL + tool | Informational; never scheduled |
+| AuditEvent | sequence | Scope changes, job transitions, blocked requests |
+| Worker **[P2]**, EndpointClassification **[P3]** | | Not created in Phase 1 |
+
+Endpoints are derived at export time by grouping on scheme, host, port and path. They become a stored entity in Phase 3, when classifications need something to attach to.
+
+## 5. URL normalization and deduplication
+
+Normalized form, rule set v1:
+
+1. Lowercase the scheme and host. Convert IDNs to A-labels. Drop one trailing dot from the host.
+2. Drop the port when it is the scheme's default.
+3. Use `/` when the path is empty.
+4. Uppercase percent-encoding hex, and decode only unreserved characters (RFC 3986 section 2.3).
+5. Drop the fragment and user information from the key. Both survive in the original URL.
+
+Deliberately **not** done: reordering or removing query parameters, resolving `..`, collapsing `//`, decoding `%2F`, changing path case, merging `http` with `https`. Each of these can hide different application behavior.
+
+| Level | Implementation |
+|---|---|
+| 1 Exact | Unique original URL per tool in `discoveries` **[P1]** |
+| 2 Normalized | Unique program + normalized URL **[P1]** |
+| 3 Endpoint | Group by scheme, host, port and path **[P1]**; path templates such as `/users/{id}` **[P3]** |
+| 4 Parameters | Parameter names listed per endpoint **[P1]**; pattern grouping **[P3]** |
+| 5 Cross-tool | Tool set per URL, computed from provenance **[P1]** |
+
+Grouping never deletes a variant.
+
+## 6. Scope enforcement
+
+### Rules
+
+| Form | Matches |
+|---|---|
+| `example.com` | That host only, any port |
+| `example.com:8443` | That host and port |
+| `*.example.com` | Any depth of subdomain, not the apex |
+| `https://example.com/app` | That scheme, host, port and path prefix on a segment boundary |
+| `192.0.2.0/24` | IP-literal hosts in the range, and permission to connect to those addresses |
+
+Exclusions always win, and nothing is in scope by default. Path ambiguity is resolved against the researcher: an exclusion matches if **any** reading of the path matches (raw, decoded, dot-segments resolved, any case), an inclusion only if **every** reading does. Path exclusions ignore the scheme.
+
+### Why tool flags are not enough
+
+Reading the source of the supported versions showed four ways a correctly configured crawler still leaves scope:
+
+- GoSpider fetches `<script src>` from any host; its JavaScript collector has no URL filter by default.
+- GoSpider follows redirects to any host.
+- GoSpider fetches `robots.txt` with Go's default client, which ignores its own `--proxy` flag.
+- Katana follows out-of-scope redirects; it only strips custom headers and cookies first.
+
+### The scope proxy
+
+Every active tool runs with its proxy flag and the proxy environment variables pointing at a loopback proxy created for that task. For each request the proxy:
+
+1. Rebuilds the full URL. HTTPS is terminated with an in-memory certificate authority generated for the process, so path rules apply to HTTPS too.
+2. Checks the policy. A redirect is a new request, so redirects are checked the same way.
+3. Resolves the host and refuses private, loopback, link-local and reserved addresses unless a CIDR rule authorizes them. It connects to the address it checked, which defeats DNS rebinding.
+4. Applies the global and per-host rate limits and the per-host request budget, shared by all tasks in the run.
+5. Adds program headers, such as a required bug bounty header, so they never appear in process arguments.
+6. Records method, status and content type of the real response.
+
+Refused requests are dropped, counted and audited. The tools also get scope flags where they have them, to avoid wasted requests.
+
+### Checkpoints
+
+| Moment | Where |
+|---|---|
+| Before creating tasks | Engine, on every target |
+| Before assignment | Engine, when a task is claimed |
+| Before network requests and on redirects | Proxy |
+| Before accepting results | Ingestion; failures go to `out_of_scope` |
+| Before scheduling discovered hosts | Engine, at wave expansion |
+
+A resumed job must satisfy both the scope revision it started with and the current one, so narrowing scope takes effect at once.
+
+### Limits
+
+- URLFinder queries third-party archives, not the target, so it does not use the proxy. Its results are scope-checked.
+- The proxy speaks HTTP/1.1 and refuses WebSocket upgrades.
+- ORCA does not sandbox the tool at operating system level. A tool that ignored both its proxy flag and the environment could connect directly. Network namespaces are a Phase 5 item.
+
+## 7. Tool adapters
+
+```go
+type Adapter interface {
+    Name() string
+    Mode() Mode                                  // Active or Passive
+    RequiredFlags() []string                     // verified against the installed tool's -h
+    VersionArgs() []string
+    ParseVersion(output string) string
+    Command(spec Spec, info Info) ([]string, error)
+    Parse(line []byte) ([]Finding, error)
+}
+```
+
+The shared runner does everything else: detection, process groups, timeout, cancellation, bounded line reading, stderr capture and statistics. Adding a tool means adding one file and one registry entry. Arguments are passed as an array; no shell is involved.
+
+| Tool | Verified | Output used | Quirks handled |
+|---|---|---|---|
+| Katana | 1.9.0 | `-jsonl` without bodies | User config file replaced by an empty one, so runs are reproducible |
+| GoSpider | 1.1.6 | `--json` | Prints plain `[url] - [code-N]` lines even in JSON mode; labels links as `form`; needs a registrable domain, so IP targets are refused |
+| URLFinder | 0.0.3 | `-jsonl -cs` | Prints only when finished, so it gets a `-max-time` below ORCA's timeout; URL-decodes Wayback results, so originals can be lossy |
+
+## 8. Job and task lifecycle
+
+```
+job:  pending -> running -> completed | partially_completed | failed
+                   |  ^
+       interrupt   v  | resume
+                 paused          cancel (any unfinished state) -> cancelled
+
+task: queued -> running -> completed
+         ^         |-----> retrying -> running
+         |         |-----> failed
+         +-- resume/expired lease           cancel -> cancelled
+```
+
+`assigned` and `expired` are reserved for remote workers **[P2]**.
+
+- Task claims are atomic. `(job, tool, seed)` is unique, so a task cannot be scheduled twice.
+- Failed tasks retry with exponential backoff up to the profile limit. Permanent errors, such as a missing tool, do not retry.
+- The running process renews a lease on the job. If it crashes, the lease expires and `orca jobs resume` re-queues only unfinished tasks.
+- Ctrl-C stops the tools, saves what they produced and pauses the job.
+- Hosts are expanded in waves. When all tasks finish, new in-scope hosts are ranked (seen by an active crawler first, then by number of tools, then by name) and the first N are scheduled. This keeps selection independent of timing.
+
+## 9. Profiles
+
+| | quick | standard | deep |
+|---|---|---|---|
+| Tools | Katana, URLFinder | all three | all three |
+| Crawl depth | 2 | 3 | 5 |
+| Concurrency per tool | 5 | 10 | 10 |
+| Requests per second per host | 5 | 10 | 10 |
+| Requests per second, total | 20 | 50 | 50 |
+| Request budget per host | 500 | 5,000 | 50,000 |
+| Task timeout | 5 min | 20 min | 90 min |
+| JavaScript parsing | off | on | on |
+| Hosts expanded | 2 | 10 | 50 |
+| Retries | 1 | 2 | 2 |
+
+These are conservative starting values, not benchmarked optima. Continuous recon is a schedule on top of a profile **[P4]**. Program settings in the config file act as ceilings that no profile or flag can raise.
+
+## 10. Configuration
+
+Precedence, lowest to highest: built-in defaults, config file, `ORCA_*` environment variables, command-line flags. Program ceilings are applied last. Unknown keys are errors. Header values may reference `${ENV_VAR}`, so secrets stay out of the file.
+
+## 11. CLI
+
+| Command | Purpose |
+|---|---|
+| `orca program create NAME`, `list` | Manage programs **[P1]** |
+| `orca scope add --program P --include R --exclude R`, `list`, `check URL` | Manage and test scope **[P1]** |
+| `orca recon` | Run reconnaissance **[P1]** |
+| `orca jobs list`, `status`, `cancel`, `resume` | Manage runs **[P1]** |
+| `orca results export`, `tree` | Regenerate output from storage **[P1]** |
+| `orca doctor`, `version` | Check tools and environment **[P1]** |
+| `orca coordinator start`, `worker start`, `workers list` | **[P2]** |
+| `orca results diff` | **[P4]** |
+
+Every command accepts `--json`. Exit codes: 0 success, 1 failure, 2 usage or configuration error, 3 partially completed, 4 target refused by scope, 130 interrupted.
+
+## 12. Output layout
+
+Tree layout follows the requested structure. Flat layout writes the same files as the run-level `_all` directory directly into the run directory.
+
+```
+results/<program>/<run>/
+  manifest.json  summary.json  out-of-scope.jsonl
+  _all/                  urls.txt urls.jsonl endpoints.jsonl javascript.txt
+                         parameterized.txt urls.tree.txt urls.tree.json
+  <registered domain>/
+    _all/                same files
+    <host>/              same files
+      by-tool/<tool>.txt
+```
+
+- **Deterministic:** the store is read in a total order, and output contains no export timestamp. Exporting the same run twice gives identical bytes.
+- **Atomic:** files are built in a staging directory that is renamed into place. An existing run directory is never replaced without `--force`.
+- **Safe names:** directory names come from validated A-label hosts. Reserved names, over-long names and IPv6 literals get a hash suffix.
+- **Honest:** `manifest.json` carries the job state and `complete: false` for interrupted runs, plus a SHA-256 for each file.
+- **Redacted:** passwords in URLs and values of sensitive parameters are replaced by `REDACTED` unless `--include-secrets` is given.
+
+## 13. Security model
+
+| Threat | Control |
+|---|---|
+| Hostile page steers a crawler out of scope or to internal addresses | Scope proxy and address guard |
+| Command injection through a target | No shell; validated targets; targets passed as flag values |
+| Path traversal through a hostname | Validated host alphabet and safe directory names |
+| Terminal or log injection through tool output | URLs with control characters are rejected |
+| Memory exhaustion through tool output | Line cap, bounded batches, stderr ring buffer |
+| Secrets in exports or logs | Redaction; database and exports readable only by the owner |
+| Rogue worker **[P2]** | Mutual TLS, per-worker identity, server-side scope check on every result |
+
+## 14. Testing strategy
+
+- **Unit:** scope, normalization, parsing, naming, configuration.
+- **Integration:** engine with scripted adapters covering retry, crash, resume, duplicates and worker counts; the proxy against local servers.
+- **End to end:** the real Katana and GoSpider against a controlled local site that contains out-of-scope traps, and the real URLFinder against a canned archive response.
+- **Fixtures:** adapter tests use output captured from the verified versions.
+
+## 15. Roadmap and acceptance
+
+| Phase | Delivers | Accepted when |
+|---|---|---|
+| 1 Standalone MVP | Sections marked [P1] | Acceptance scenarios 1, 2, 3, 5, 6, 7, 8 and 9 pass, and 4 passes for local crashes |
+| 2 Distributed | Coordinator, workers, leases, authentication, PostgreSQL | Scenario 4 passes with a worker killed mid-task, with the same export as standalone |
+| 3 Endpoint intelligence | Classification, JavaScript pipeline, explained scoring | Every score lists its factors |
+| 4 Programs and history | Scope history commands, diff, schedules | Scenario 10 |
+| 5 Hardening | Benchmarks, CI/CD, packaging, OS-level sandbox | Measured, published benchmarks |
