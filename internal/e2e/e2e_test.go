@@ -1,0 +1,217 @@
+// Package e2e runs the real tools against a controlled local site.
+//
+// It needs katana, gospider and urlfinder on PATH and permission to listen on
+// ports 80 and 443 of a loopback address. Enable it with ORCA_E2E=1.
+package e2e
+
+import (
+	"bytes"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"orca/internal/cli"
+)
+
+const loopback = "127.77.0.1"
+
+type site struct {
+	mu   sync.Mutex
+	hits map[string]int // host+path of every request that arrived
+}
+
+func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.hits[r.Host+r.URL.Path]++
+	s.mu.Unlock()
+	html := func(body string) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprintf(w, "<html><body>%s</body></html>", body)
+	}
+	switch r.Host + r.URL.Path {
+	case "example.test/":
+		html(`<a href="/login">l</a> <a href="/search?q=a&page=2">s</a> <a href="/private/keys">p</a>
+			<a href="/cb?access_token=SUPERSECRET&state=1">cb</a> <a href="/go">redirect</a>
+			<a href="https://api.example.test/v1/users?id=7">api</a> <a href="https://admin.example.test/dashboard">adm</a>
+			<a href="https://out.test/offsite">out</a> <a href="https://shop.other.test/cart">shop</a>
+			<script src="/static/app.js"></script> <script src="https://cdn.test/lib.js"></script>`)
+	case "example.test/go":
+		http.Redirect(w, r, "https://out.test/stolen", http.StatusFound)
+	case "example.test/static/app.js":
+		w.Header().Set("Content-Type", "application/javascript")
+		io.WriteString(w, `fetch("/api/v2/profile");var u="https://api.example.test/v1/accounts";`)
+	case "example.test/robots.txt":
+		io.WriteString(w, "User-agent: *\nDisallow: /from-robots\n")
+	case "api.example.test/":
+		html(`<a href="/v1/orders">o</a>`)
+	case "example.test/login", "example.test/search", "example.test/cb", "example.test/from-robots", "example.test/api/v2/profile",
+		"api.example.test/v1/users", "api.example.test/v1/orders", "api.example.test/v1/accounts", "shop.other.test/", "shop.other.test/cart":
+		html("ok")
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func startSite(t *testing.T) *site {
+	t.Helper()
+	s := &site{hits: map[string]int{}}
+	for _, port := range []string{"80", "443"} {
+		ln, err := net.Listen("tcp", net.JoinHostPort(loopback, port))
+		if err != nil {
+			t.Skipf("cannot listen on port %s: %v", port, err)
+		}
+		srv := httptest.NewUnstartedServer(s)
+		srv.Listener.Close()
+		srv.Listener = ln
+		srv.TLS = &tls.Config{}
+		if port == "443" {
+			srv.StartTLS()
+		} else {
+			srv.Start()
+		}
+		t.Cleanup(srv.Close)
+	}
+	return s
+}
+
+// startArchive stands in for the Wayback Machine as URLFinder's HTTP proxy.
+func startArchive(t *testing.T) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect && r.URL.Host == "web.archive.org" && strings.Contains(r.URL.RawQuery, "example.test") {
+			io.WriteString(w, "https://example.test/login\nhttp://example.test/old/report.php?id=1\nhttps://example.test/private/old\n")
+			return
+		}
+		http.Error(w, "offline", http.StatusBadGateway)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HTTP_PROXY", srv.URL)
+	t.Setenv("HTTPS_PROXY", srv.URL)
+	t.Setenv("http_proxy", srv.URL)
+	t.Setenv("https_proxy", srv.URL)
+}
+
+func orca(t *testing.T, stdin string, args ...string) (int, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code := cli.Main(args, strings.NewReader(stdin), &out, &errOut)
+	t.Logf("orca %s -> %d\n%s%s", strings.Join(args, " "), code, errOut.String(), out.String())
+	return code, out.String()
+}
+
+func read(t *testing.T, parts ...string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(parts...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestRealTools(t *testing.T) {
+	if os.Getenv("ORCA_E2E") == "" {
+		t.Skip("set ORCA_E2E=1 to run")
+	}
+	s := startSite(t)
+	startArchive(t)
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "orca.yaml")
+	var resolve strings.Builder
+	for _, h := range []string{"example.test", "api.example.test", "admin.example.test", "out.test", "cdn.test", "shop.other.test"} {
+		fmt.Fprintf(&resolve, "  %s: %s\n", h, loopback)
+	}
+	if err := os.WriteFile(conf, []byte("data_dir: "+dir+"/data\noutput: {dir: "+dir+"/results}\nresolve:\n"+resolve.String()+
+		"profiles:\n  e2e: {rate_per_host: 200, rate_total: 500, timeout: 40s, retries: 0, expand_hosts: 5}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"--config", conf}
+	run := func(stdin string, args ...string) (int, string) {
+		return orca(t, stdin, append(slices.Clone(base), args...)...)
+	}
+
+	if c, _ := run("", "program", "create", "acme"); c != 0 {
+		t.Fatal("program create failed")
+	}
+	if c, _ := run("example.test\n*.example.test\nshop.other.test\n"+loopback+"\n!https://example.test/private\n!admin.example.test\n",
+		"scope", "add", "--program", "acme", "--file", "-"); c != 0 {
+		t.Fatal("scope add failed")
+	}
+	code, out := run("example.test\nhttps://shop.other.test/\nhttps://out.test/\n", "--json", "recon", "--program", "acme",
+		"--input", "-", "--profile", "e2e", "--tree")
+	if code != 0 {
+		t.Fatalf("recon exit code %d", code)
+	}
+	var rep struct{ Run, Output string }
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+
+	// Scenario 3: nothing out of scope received a single request.
+	s.mu.Lock()
+	for h := range s.hits {
+		if strings.HasPrefix(h, "out.test") || strings.HasPrefix(h, "cdn.test") || strings.HasPrefix(h, "admin.example.test") ||
+			strings.HasPrefix(h, "example.test/private") {
+			t.Errorf("out-of-scope request reached the site: %s", h)
+		}
+	}
+	for _, h := range []string{"example.test/robots.txt", "api.example.test/v1/orders"} {
+		if s.hits[h] == 0 {
+			t.Errorf("%s was never requested", h)
+		}
+	}
+	s.mu.Unlock()
+
+	// Scenario 1 and 6: grouping and all three levels.
+	for _, p := range []string{"_all", "example.test/_all", "example.test/example.test", "example.test/api.example.test", "other.test/shop.other.test"} {
+		if read(t, rep.Output, p, "urls.txt") == "" || read(t, rep.Output, p, "urls.tree.txt") == "" {
+			t.Errorf("%s is empty", p)
+		}
+	}
+	// Scenario 2: one record for a URL found by all three tools.
+	n := 0
+	for line := range strings.Lines(read(t, rep.Output, "_all", "urls.jsonl")) {
+		var r struct {
+			URL      string
+			Sources  []string
+			Observed []struct{ Status int }
+		}
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.URL == "https://example.test/login" {
+			n++
+			if !slices.Equal(r.Sources, []string{"gospider", "katana", "urlfinder"}) || len(r.Observed) == 0 || r.Observed[0].Status != 200 {
+				t.Errorf("login record: %+v", r)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("login appears %d times", n)
+	}
+	all := read(t, rep.Output, "_all", "urls.txt")
+	for _, want := range []string{"http://example.test/old/report.php?id=1", "https://api.example.test/v1/users?id=7", "https://example.test/from-robots",
+		"https://example.test/cb?access_token=REDACTED&state=1", "https://example.test/static/app.js"} {
+		if !strings.Contains(all, want+"\n") {
+			t.Errorf("missing %s", want)
+		}
+	}
+	t.Logf("urls:\n%s\ntree:\n%s\noos:\n%s", all, read(t, rep.Output, "_all", "urls.tree.txt"), read(t, rep.Output, "out-of-scope.jsonl"))
+	if err := filepath.WalkDir(rep.Output, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.Contains(read(t, p), "SUPERSECRET") {
+			t.Errorf("secret leaked into %s", p)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

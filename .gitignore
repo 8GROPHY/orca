@@ -1,0 +1,6 @@
+/orca
+/results/
+/exports/
+*.db
+*.db-shm
+*.db-wal

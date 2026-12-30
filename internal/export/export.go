@@ -1,0 +1,419 @@
+// Package export renders a run's canonical dataset as files. It reads only
+// from the store and never merges tool output, so flat and tree layouts hold
+// the same data and repeated exports are byte-identical.
+package export
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"orca/internal/config"
+	"orca/internal/model"
+	"orca/internal/store"
+	"orca/internal/urlx"
+)
+
+// Formats that can be selected.
+var Formats = []string{"txt", "jsonl", "json", "csv"}
+
+// DefaultFormats are written when none are selected.
+var DefaultFormats = []string{"txt", "jsonl"}
+
+// ErrExists is returned instead of replacing an earlier export.
+var ErrExists = errors.New("results directory already exists; use --force to replace it")
+
+// Options selects what to export and how.
+type Options struct {
+	Dir            string
+	Layout         string
+	Formats        []string
+	ByTool         bool
+	Filter         store.Filter
+	IncludeSecrets bool
+	Force          bool
+}
+
+type manifest struct {
+	Schema        int              `json:"schema"`
+	Program       string           `json:"program"`
+	Run           string           `json:"run"`
+	State         model.JobState   `json:"state"`
+	Complete      bool             `json:"complete"`
+	Note          string           `json:"note,omitempty"`
+	ScopeRevision int              `json:"scope_revision"`
+	Normalization string           `json:"normalization"`
+	Profile       string           `json:"profile"`
+	Settings      json.RawMessage  `json:"settings"`
+	CreatedAt     string           `json:"created_at"`
+	StartedAt     string           `json:"started_at,omitempty"`
+	FinishedAt    string           `json:"finished_at,omitempty"`
+	Layout        string           `json:"layout"`
+	Formats       []string         `json:"formats"`
+	Filter        store.Filter     `json:"filter"`
+	Redacted      bool             `json:"redacted"`
+	Tools         []manifestTool   `json:"tools"`
+	Targets       []manifestTarget `json:"targets"`
+	Files         []manifestFile   `json:"files"`
+}
+
+type manifestTool struct {
+	Tool     string `json:"tool"`
+	Versions string `json:"versions"`
+}
+
+type manifestTarget struct {
+	Original string `json:"original"`
+	Kind     string `json:"kind"`
+	Accepted bool   `json:"accepted"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+type manifestFile struct {
+	Path   string `json:"path"`
+	Bytes  int64  `json:"bytes"`
+	SHA256 string `json:"sha256"`
+}
+
+type summary struct {
+	Program  string          `json:"program"`
+	Run      string          `json:"run"`
+	State    model.JobState  `json:"state"`
+	Complete bool            `json:"complete"`
+	Totals   model.JobStats  `json:"run_totals"`
+	Exported int64           `json:"exported_urls"`
+	Domains  []domainSummary `json:"domains"`
+}
+
+type domainSummary struct {
+	Domain string        `json:"domain"`
+	URLs   int64         `json:"urls"`
+	Hosts  []hostSummary `json:"hosts"`
+}
+
+type hostSummary struct {
+	Host string `json:"host"`
+	URLs int64  `json:"urls"`
+}
+
+// Write exports a run and returns its directory.
+func Write(ctx context.Context, s store.Store, job model.Job, o Options) (dir string, err error) {
+	if len(o.Formats) == 0 {
+		o.Formats = DefaultFormats
+	}
+	for _, f := range o.Formats {
+		if !slices.Contains(Formats, f) {
+			return "", fmt.Errorf("unknown format %q (available: %s)", f, strings.Join(Formats, ", "))
+		}
+	}
+	if o.Layout != config.LayoutFlat && o.Layout != config.LayoutTree {
+		return "", fmt.Errorf("unknown layout %q", o.Layout)
+	}
+	if err := config.ValidName(job.Program); err != nil {
+		return "", err
+	}
+	if err := config.ValidName(job.ID); err != nil {
+		return "", err
+	}
+	parent := filepath.Join(o.Dir, job.Program)
+	final := filepath.Join(parent, job.ID)
+	replace, err := mayReplace(final, job.ID, o.Force)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", err
+	}
+	staging, err := os.MkdirTemp(parent, ".orca-staging-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(staging)) }()
+
+	w := &writer{o: o, root: filepath.Join(staging, "out"), spool: filepath.Join(staging, "spool")}
+	for _, d := range []string{w.root, w.spool} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			return "", err
+		}
+	}
+	if err := w.run(ctx, s, job); err != nil {
+		return "", err
+	}
+	if err := w.finish(ctx, s, job); err != nil {
+		return "", err
+	}
+	if replace {
+		if err := os.Rename(final, filepath.Join(staging, "old")); err != nil {
+			return "", err
+		}
+	}
+	if err := os.Rename(w.root, final); err != nil {
+		if replace {
+			err = errors.Join(err, os.Rename(filepath.Join(staging, "old"), final))
+		}
+		return "", err
+	}
+	return final, nil
+}
+
+// mayReplace allows replacing a directory only with force, or when it is an
+// incomplete export of the same run, as after resuming.
+func mayReplace(dir, run string, force bool) (bool, error) {
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	var m manifest
+	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil || json.Unmarshal(data, &m) != nil || m.Run != run {
+		return false, fmt.Errorf("%s is not an export of %s; refusing to replace it", dir, run)
+	}
+	if force || !m.Complete {
+		return true, nil
+	}
+	return false, fmt.Errorf("%s: %w", dir, ErrExists)
+}
+
+// writer streams one ordered pass over the dataset into all levels at once.
+type writer struct {
+	o     Options
+	root  string
+	spool string
+
+	all, domain, host *level
+	byTool            map[string]*file
+	domainName        string
+	hostName          string
+	hostDir           string
+	tree              *pathTree
+	domains           []domainSummary
+	total             int64
+	trees             []treeRef
+}
+
+func (w *writer) run(ctx context.Context, s store.Store, job model.Job) error {
+	allDir := w.root
+	if w.o.Layout == config.LayoutTree {
+		allDir = filepath.Join(w.root, "_all")
+	}
+	var err error
+	if w.all, err = newLevel(allDir, w.o); err != nil {
+		return err
+	}
+	err = s.EachURL(ctx, job.Seq, w.o.Filter, func(r model.URLRecord) error { return w.add(r) })
+	err = errors.Join(err, w.closeHost(), w.closeDomain(), w.all.close())
+	if err != nil {
+		return err
+	}
+	return w.writeTrees(job.Program+"/"+job.ID, allDir)
+}
+
+func (w *writer) add(r model.URLRecord) error {
+	if r.RegisteredDomain != w.domainName || r.URL.Host != w.hostName {
+		if err := w.closeHost(); err != nil {
+			return err
+		}
+	}
+	if r.RegisteredDomain != w.domainName {
+		if err := w.closeDomain(); err != nil {
+			return err
+		}
+		if err := w.openDomain(r.RegisteredDomain); err != nil {
+			return err
+		}
+	}
+	if w.hostName == "" {
+		if err := w.openHost(r.URL.Host); err != nil {
+			return err
+		}
+	}
+	w.total++
+	d := &w.domains[len(w.domains)-1]
+	d.URLs++
+	d.Hosts[len(d.Hosts)-1].URLs++
+	w.tree.add(r.URL)
+	rec := newRecord(r, !w.o.IncludeSecrets)
+	for _, l := range []*level{w.all, w.domain, w.host} {
+		if l != nil {
+			if err := l.add(rec); err != nil {
+				return err
+			}
+		}
+	}
+	if w.o.Layout == config.LayoutTree && w.o.ByTool && slices.Contains(w.o.Formats, "txt") {
+		for _, tool := range r.Tools {
+			f := w.byTool[tool]
+			if f == nil {
+				var err error
+				if f, err = create(filepath.Join(w.hostDir, "by-tool", safeName(tool)+".txt")); err != nil {
+					return err
+				}
+				w.byTool[tool] = f
+			}
+			if err := f.uniqueLine(rec.endpointKey, rec.URL); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (w *writer) openDomain(name string) (err error) {
+	w.domainName = name
+	w.domains = append(w.domains, domainSummary{Domain: name})
+	if w.o.Layout == config.LayoutTree {
+		w.domain, err = newLevel(filepath.Join(w.root, safeName(name), "_all"), w.o)
+	}
+	return err
+}
+
+func (w *writer) openHost(name string) (err error) {
+	w.hostName = name
+	w.tree = newPathTree(name)
+	w.byTool = map[string]*file{}
+	d := &w.domains[len(w.domains)-1]
+	d.Hosts = append(d.Hosts, hostSummary{Host: name})
+	if w.o.Layout == config.LayoutTree {
+		w.hostDir = filepath.Join(w.root, safeName(w.domainName), safeName(name))
+		w.host, err = newLevel(w.hostDir, w.o)
+	}
+	return err
+}
+
+func (w *writer) closeHost() error {
+	if w.hostName == "" {
+		return nil
+	}
+	var errs []error
+	for _, f := range w.byTool {
+		errs = append(errs, f.close())
+	}
+	if w.host != nil {
+		errs = append(errs, w.host.close())
+	}
+	ref := treeRef{domain: w.domainName, file: filepath.Join(w.spool, fmt.Sprint(len(w.trees)))}
+	errs = append(errs, w.tree.spool(ref.file))
+	if w.host != nil {
+		errs = append(errs, w.emitTree(w.hostDir, "", "", []treeRef{ref}))
+	}
+	w.trees = append(w.trees, ref)
+	w.hostName, w.host, w.tree, w.byTool = "", nil, nil, nil
+	return errors.Join(errs...)
+}
+
+func (w *writer) closeDomain() error {
+	if w.domain == nil {
+		return nil
+	}
+	err := w.domain.close()
+	w.domain = nil
+	return err
+}
+
+func (w *writer) finish(ctx context.Context, s store.Store, job model.Job) error {
+	st, err := s.Stats(ctx, job.Seq)
+	if err != nil {
+		return err
+	}
+	complete := job.State == model.JobCompleted
+	if err := writeJSON(filepath.Join(w.root, "summary.json"), summary{Program: job.Program, Run: job.ID, State: job.State,
+		Complete: complete, Totals: st, Exported: w.total, Domains: w.domains}); err != nil {
+		return err
+	}
+	oos, err := create(filepath.Join(w.root, "out-of-scope.jsonl"))
+	if err != nil {
+		return err
+	}
+	err = s.EachRejected(ctx, job.Seq, func(r model.Rejected) error {
+		if !w.o.IncludeSecrets {
+			r.URL = urlx.Redact(r.URL)
+		}
+		return oos.json(r)
+	})
+	if err := errors.Join(err, oos.close()); err != nil {
+		return err
+	}
+	m := manifest{Schema: 1, Program: job.Program, Run: job.ID, State: job.State, Complete: complete, ScopeRevision: job.ScopeRevision,
+		Normalization: urlx.NormalizationVersion, Profile: job.Profile, Settings: job.Settings, CreatedAt: stamp(job.CreatedAt),
+		StartedAt: stamp(job.StartedAt), FinishedAt: stamp(job.FinishedAt), Layout: w.o.Layout, Formats: sorted(w.o.Formats),
+		Filter: w.o.Filter, Redacted: !w.o.IncludeSecrets, Tools: []manifestTool{}, Targets: []manifestTarget{}}
+	switch {
+	case job.State == model.JobRunning || job.State == model.JobPaused || job.State == model.JobPending:
+		m.Note = "The run has not finished. Continue it with: orca jobs resume " + job.ID
+	case !complete:
+		m.Note = "Some tasks failed, timed out or were cancelled, so results may be missing. See: orca jobs status " + job.ID
+	}
+	tasks, err := s.Tasks(ctx, job.Seq)
+	if err != nil {
+		return err
+	}
+	for _, t := range tasks { // ordered by tool
+		n := len(m.Tools)
+		if n == 0 || m.Tools[n-1].Tool != t.Tool {
+			m.Tools = append(m.Tools, manifestTool{Tool: t.Tool, Versions: t.Stats.ToolVersion})
+		} else if v := t.Stats.ToolVersion; v != "" && !slices.Contains(strings.Split(m.Tools[n-1].Versions, ", "), v) {
+			m.Tools[n-1].Versions = strings.TrimPrefix(m.Tools[n-1].Versions+", "+v, ", ")
+		}
+	}
+	targets, err := s.Targets(ctx, job.Seq)
+	if err != nil {
+		return err
+	}
+	for _, t := range targets {
+		if !w.o.IncludeSecrets {
+			t.Original = urlx.Redact(t.Original)
+		}
+		m.Targets = append(m.Targets, manifestTarget{t.Original, t.Kind, t.Accepted, t.Reason})
+	}
+	if m.Files, err = checksums(w.root); err != nil {
+		return err
+	}
+	return writeJSON(filepath.Join(w.root, "manifest.json"), m)
+}
+
+func sorted(ss []string) []string {
+	out := slices.Clone(ss)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func checksums(root string) ([]manifestFile, error) {
+	var out []manifestFile
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		h := sha256.New()
+		n, err := io.Copy(h, f)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		out = append(out, manifestFile{Path: filepath.ToSlash(rel), Bytes: n, SHA256: hex.EncodeToString(h.Sum(nil))})
+		return err
+	})
+	return out, err
+}
+
+func writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0o600)
+}

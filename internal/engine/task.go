@@ -1,0 +1,286 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"orca/internal/adapter"
+	"orca/internal/model"
+	"orca/internal/proxy"
+	"orca/internal/urlx"
+)
+
+// runTask executes a claimed task and records its outcome. It returns an
+// error only when the job as a whole cannot continue.
+func (x *execution) runTask(ctx context.Context, t model.Task) error {
+	start := time.Now()
+	s := &sink{x: x, tool: t.Tool, ctx: context.WithoutCancel(ctx), blocked: map[string]int{}}
+	res, err := x.execute(ctx, t, s)
+	if ferr := s.flush(); ferr != nil {
+		return fmt.Errorf("store results of %s: %w", t.Tool, ferr)
+	}
+	if ctx.Err() != nil {
+		return nil // interrupted: the job's conclusion requeues or cancels it
+	}
+
+	t.FinishedAt = time.Now()
+	t.Stats = model.TaskStats{
+		ToolVersion: x.Runner.Version(t.Tool), DurationMS: time.Since(start).Milliseconds(),
+		Lines: res.Lines, Findings: res.Findings, Unparsed: res.Unparsed, TimedOut: res.TimedOut,
+		Invalid: s.invalid, OutOfScope: s.rejected, Requests: s.requests, Blocked: s.blocked,
+		BudgetHit: s.blocked[proxy.BlockBudget] > 0,
+		CPUMillis: res.CPU.Milliseconds(), MaxRSSKBytes: res.MaxRSSKBytes, Warnings: res.Warnings,
+	}
+	if err == nil {
+		err = s.verdict(t.Tool, res)
+	}
+	var notBefore time.Time
+	switch {
+	case err == nil:
+		t.State = model.TaskCompleted
+	case errors.Is(err, adapter.ErrPermanent) || t.Attempts > x.profile.Retries:
+		t.State, t.Error = model.TaskFailed, err.Error()
+	default:
+		t.State, t.Error = model.TaskRetrying, err.Error()
+		notBefore = time.Now().Add(x.backoff(t.Attempts))
+	}
+	x.Log.Info("task finished", "tool", t.Tool, "seed", urlx.Redact(t.Seed), "state", t.State, "attempt", t.Attempts,
+		"findings", t.Stats.Findings, "requests", t.Stats.Requests, "duration_ms", t.Stats.DurationMS, "error", t.Error)
+	if len(s.blocked) > 0 {
+		var parts []string
+		for _, k := range slices.Sorted(maps.Keys(s.blocked)) {
+			parts = append(parts, fmt.Sprintf("%s=%d", k, s.blocked[k]))
+		}
+		if err := x.Store.Audit(s.ctx, x.job.ID, "requests_blocked", t.Tool+" "+urlx.Redact(t.Seed)+" "+strings.Join(parts, " ")); err != nil {
+			return err
+		}
+	}
+	if err := x.Store.FinishTask(s.ctx, t, notBefore); err != nil {
+		return err
+	}
+	if x.Progress != nil {
+		x.Progress(t)
+	}
+	return nil
+}
+
+func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res adapter.Result, err error) {
+	a, err := adapter.Get(t.Tool)
+	if err != nil {
+		return res, errors.Join(err, adapter.ErrPermanent)
+	}
+	// Scope is checked again here because it may have changed since planning.
+	if err := x.checkSeed(t.Seed); err != nil {
+		return res, err
+	}
+	dir, err := os.MkdirTemp("", "orca-task-")
+	if err != nil {
+		return res, err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+
+	p := x.profile
+	spec := adapter.Spec{
+		Seed: t.Seed, Depth: p.Depth, RatePerSec: int(p.RatePerHost),
+		// The proxy delays requests to keep the rate; too many in flight would
+		// only run into the tool's own request timeout.
+		Concurrency: min(p.Concurrency, max(1, int(p.RatePerHost*10))),
+		Timeout:     time.Duration(p.Timeout), JavaScript: p.JavaScript, Headless: p.Headless, WorkDir: dir,
+	}
+	if a.Mode() == adapter.Active {
+		px, err := x.gate.Start(ctx, s.hooks())
+		if err != nil {
+			return res, err
+		}
+		defer px.Close()
+		if !strings.Contains(spec.Seed, "://") {
+			if spec.Seed, err = x.probe(ctx, spec.Seed, s); err != nil {
+				return res, fmt.Errorf("target did not answer: %w", err)
+			}
+		}
+		ca := filepath.Join(dir, "ca.pem")
+		if err := os.WriteFile(ca, x.gate.CertPEM(), 0o600); err != nil {
+			return res, err
+		}
+		spec.ProxyURL = px.URL()
+		// Covers code paths that ignore the tool's proxy flag, such as
+		// GoSpider's robots.txt lookup.
+		spec.Env = []string{
+			"HTTP_PROXY=" + px.URL(), "HTTPS_PROXY=" + px.URL(), "ALL_PROXY=" + px.URL(), "NO_PROXY=",
+			"http_proxy=" + px.URL(), "https_proxy=" + px.URL(), "all_proxy=" + px.URL(), "no_proxy=",
+			"SSL_CERT_FILE=" + ca, "SSL_CERT_DIR=" + dir,
+		}
+	} else {
+		// Archives are reached directly or through the operator's own proxy.
+		for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+			if v := x.Getenv(k); v != "" {
+				spec.ProxyURL = v
+				break
+			}
+		}
+		for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE"} {
+			if v := x.Getenv(k); v != "" {
+				spec.Env = append(spec.Env, k+"="+v)
+			}
+		}
+	}
+	return x.Runner.Run(ctx, t.Tool, spec, s.finding)
+}
+
+func (x *execution) checkSeed(seed string) error {
+	if !strings.Contains(seed, "://") {
+		if d := x.checkHost(seed); !d.Allowed {
+			return fmt.Errorf("%s is no longer in scope: %s: %w", seed, d.Reason, adapter.ErrPermanent)
+		}
+		return nil
+	}
+	u, err := urlx.Parse(seed)
+	if err != nil {
+		return errors.Join(err, adapter.ErrPermanent)
+	}
+	if d := x.gate.Check(u); !d.Allowed {
+		return fmt.Errorf("%s is no longer in scope: %s: %w", urlx.Redact(seed), d.Reason, adapter.ErrPermanent)
+	}
+	return nil
+}
+
+// probe finds a host's scheme once per job; failures are not cached.
+func (x *execution) probe(ctx context.Context, host string, s *sink) (string, error) {
+	x.probeMu.Lock()
+	p := x.probes[host]
+	if p == nil {
+		p = &probe{}
+		x.probes[host] = p
+	}
+	x.probeMu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.url != "" {
+		return p.url, nil
+	}
+	u, err := x.gate.Probe(ctx, host, s.hooks())
+	p.url = u
+	return u, err
+}
+
+const batchSize = 250
+
+// sink normalizes, scope-checks and batches one task's results. Flushing
+// happens in the caller's goroutine, so slow storage slows the tool down.
+type sink struct {
+	x    *execution
+	tool string
+	ctx  context.Context // survives interruption, so results are not lost
+
+	mu                          sync.Mutex
+	batch                       model.Batch
+	err                         error
+	invalid, rejected, requests int64
+	observed                    int64
+	blocked                     map[string]int
+}
+
+func (s *sink) finding(f adapter.Finding) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, err := urlx.Parse(f.URL)
+	if err != nil {
+		s.invalid++
+		return s.err
+	}
+	return s.add(u, f.Source, f.Parent)
+}
+
+func (s *sink) add(u urlx.URL, source, parent string) error {
+	if d := s.x.gate.Check(u); !d.Allowed {
+		s.rejected++
+		s.batch.Rejected = append(s.batch.Rejected, model.Rejected{URL: u.Normalized, Tool: s.tool, Reason: d.Reason})
+		return s.maybeFlush()
+	}
+	if parent != "" {
+		if p, err := urlx.Parse(parent); err == nil {
+			parent = p.Normalized
+		} else {
+			parent = ""
+		}
+	}
+	s.batch.Discoveries = append(s.batch.Discoveries, model.Discovery{URL: u, Tool: s.tool, Source: source, Parent: parent, Seen: time.Now()})
+	return s.maybeFlush()
+}
+
+func (s *sink) hooks() proxy.Hooks {
+	return proxy.Hooks{
+		Request: func() { s.mu.Lock(); s.requests++; s.mu.Unlock() },
+		Observe: func(o model.Observation) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.observed++
+			s.batch.Observations = append(s.batch.Observations, o)
+			_ = s.maybeFlush() // the error is kept and returned by flush
+		},
+		Redirect: func(from, to urlx.URL) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			_ = s.add(to, "redirect", from.Normalized)
+		},
+		Blocked: func(kind, raw, _ string) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			u, err := urlx.Parse(raw)
+			if err == nil && adapter.IsToolTraffic(s.tool, u.Host) {
+				return
+			}
+			s.blocked[kind]++
+			if err == nil && kind == proxy.BlockScope {
+				_ = s.add(u, "", "")
+			}
+		},
+	}
+}
+
+func (s *sink) maybeFlush() error {
+	if s.err == nil && s.batch.Len() >= batchSize {
+		s.write()
+	}
+	return s.err
+}
+
+func (s *sink) write() {
+	s.err = s.x.Store.Ingest(s.ctx, s.x.job.Seq, s.x.job.ProgramID, s.batch)
+	s.batch = model.Batch{}
+}
+
+func (s *sink) flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err == nil {
+		s.write()
+	}
+	return s.err
+}
+
+// verdict turns a clean exit without evidence of work into a failure, because
+// the tools exit successfully even when the target is unreachable.
+func (s *sink) verdict(tool string, res adapter.Result) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if res.TimedOut && res.Findings == 0 {
+		return fmt.Errorf("%s timed out without results", tool)
+	}
+	if res.Findings == 0 && len(res.Warnings) > 0 {
+		return fmt.Errorf("no results: %s", strings.Join(res.Warnings, ", "))
+	}
+	if a, err := adapter.Get(tool); err == nil && a.Mode() == adapter.Active &&
+		s.observed == 0 && s.blocked[proxy.BlockBudget] == 0 {
+		return errors.New("no response from the target")
+	}
+	return nil
+}

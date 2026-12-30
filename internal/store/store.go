@@ -1,0 +1,82 @@
+// Package store defines ORCA's persistence interface and its SQLite
+// implementation. No other package contains SQL.
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"orca/internal/model"
+)
+
+// Errors callers can test for.
+var (
+	ErrNotFound = errors.New("not found")
+	ErrExists   = errors.New("already exists")
+	ErrBusy     = errors.New("job is running in another process")
+	ErrLease    = errors.New("job lease lost")
+)
+
+// Filter selects URLs from a run. Empty fields match everything.
+type Filter struct {
+	Domain     string `json:"domain,omitempty"`
+	Host       string `json:"host,omitempty"`
+	Tool       string `json:"tool,omitempty"`
+	JavaScript bool   `json:"javascript,omitempty"`
+	Params     bool   `json:"parameterized,omitempty"`
+}
+
+// Store is the persistence boundary. All writes are idempotent or guarded by
+// a unique key, so repeating one after a crash is safe.
+type Store interface {
+	Close() error
+
+	CreateProgram(ctx context.Context, name string) (model.Program, error)
+	Program(ctx context.Context, name string) (model.Program, error)
+	Programs(ctx context.Context) ([]model.Program, error)
+	// SetScope stores rules as a new revision unless they equal the current one.
+	SetScope(ctx context.Context, programID int64, rules []model.ScopeRule) (int, error)
+	// Scope returns a revision, or the current one when revision is 0.
+	Scope(ctx context.Context, programID int64, revision int) (model.ScopeRevision, error)
+
+	CreateJob(ctx context.Context, job *model.Job, targets []model.Target, tasks []model.Task, seeds model.Batch) error
+	Job(ctx context.Context, id string) (model.Job, error)
+	Jobs(ctx context.Context, program string, limit int) ([]model.Job, error)
+	Targets(ctx context.Context, jobSeq int64) ([]model.Target, error)
+	Tasks(ctx context.Context, jobSeq int64) ([]model.Task, error)
+
+	// AcquireJob marks a job running and takes its lease.
+	AcquireJob(ctx context.Context, jobSeq int64, owner string, ttl time.Duration) error
+	// RenewJob extends the lease and reports whether cancellation was requested.
+	RenewJob(ctx context.Context, jobSeq int64, owner string, ttl time.Duration) (cancel bool, err error)
+	// FinishJob records a state and releases the lease.
+	FinishJob(ctx context.Context, jobSeq int64, owner string, state model.JobState, errText string) error
+	// CancelJob cancels an idle job at once and asks a running one to stop.
+	CancelJob(ctx context.Context, jobSeq int64) (model.JobState, error)
+	// RequeueTasks makes unfinished (and optionally failed) tasks claimable.
+	RequeueTasks(ctx context.Context, jobSeq int64, failed bool) (int64, error)
+	CancelTasks(ctx context.Context, jobSeq int64) error
+
+	// ClaimTask atomically claims the next due task. With none due it returns
+	// nil and the time until the next retry, or 0 when nothing is left.
+	ClaimTask(ctx context.Context, jobSeq int64) (*model.Task, time.Duration, error)
+	// FinishTask records the outcome. notBefore applies to retrying tasks.
+	FinishTask(ctx context.Context, task model.Task, notBefore time.Time) error
+	// AddTasks adds discovered targets and tasks, ignoring existing ones.
+	AddTasks(ctx context.Context, jobSeq int64, targets []model.Target, tasks []model.Task) error
+
+	Ingest(ctx context.Context, jobSeq, programID int64, b model.Batch) error
+	// CandidateHosts lists discovered hosts that are not yet targets, best first.
+	CandidateHosts(ctx context.Context, jobSeq int64, activeTools []string) ([]string, error)
+	// CountExpanded returns how many discovered hosts were already scheduled.
+	CountExpanded(ctx context.Context, jobSeq int64) (int, error)
+
+	// EachURL streams a run's canonical URLs ordered by registered domain,
+	// host, endpoint and normalized URL.
+	EachURL(ctx context.Context, jobSeq int64, f Filter, fn func(model.URLRecord) error) error
+	EachRejected(ctx context.Context, jobSeq int64, fn func(model.Rejected) error) error
+	Stats(ctx context.Context, jobSeq int64) (model.JobStats, error)
+
+	Audit(ctx context.Context, jobID, event, detail string) error
+}

@@ -2,7 +2,7 @@
 
 ORCA is one Go binary that runs Katana, GoSpider and URLFinder inside a scope-enforcing sandbox, stores every discovery once with full provenance, and exports the result as a flat or tree-shaped dataset. Phase 1 needs one machine and no services. Phase 2 adds remote workers behind the same task model.
 
-Status: Phase 0 specification. Sections marked **[P1]** are implemented; **[P2]** to **[P5]** are designed here and not built.
+Status: Phases 0 and 1 are done. Items marked **[P1]** are implemented; **[P2]** to **[P5]** are designed here and not built.
 
 ## 1. Requirements analysis
 
@@ -157,7 +157,7 @@ Every active tool runs with its proxy flag and the proxy environment variables p
 5. Adds program headers, such as a required bug bounty header, so they never appear in process arguments.
 6. Records method, status and content type of the real response.
 
-Refused requests are dropped, counted and audited. The tools also get scope flags where they have them, to avoid wasted requests.
+Refused requests are dropped, counted and audited. The connection is closed without an answer, so a tool cannot report an ORCA error page as the target's response.
 
 ### Checkpoints
 
@@ -175,6 +175,7 @@ A resumed job must satisfy both the scope revision it started with and the curre
 
 - URLFinder queries third-party archives, not the target, so it does not use the proxy. Its results are scope-checked.
 - The proxy speaks HTTP/1.1 and refuses WebSocket upgrades.
+- Program headers and rate limits do not apply to URLFinder. It uses the operator's `HTTPS_PROXY` when set.
 - ORCA does not sandbox the tool at operating system level. A tool that ignored both its proxy flag and the environment could connect directly. Network namespaces are a Phase 5 item.
 
 ## 7. Tool adapters
@@ -186,7 +187,8 @@ type Adapter interface {
     RequiredFlags() []string                     // verified against the installed tool's -h
     VersionArgs() []string
     ParseVersion(output string) string
-    Command(spec Spec, info Info) ([]string, error)
+    Validate(spec Spec) error                    // refuse targets the tool cannot handle
+    Command(spec Spec) ([]string, error)
     Parse(line []byte) ([]Finding, error)
 }
 ```
@@ -195,9 +197,9 @@ The shared runner does everything else: detection, process groups, timeout, canc
 
 | Tool | Verified | Output used | Quirks handled |
 |---|---|---|---|
-| Katana | 1.9.0 | `-jsonl` without bodies | User config file replaced by an empty one, so runs are reproducible |
-| GoSpider | 1.1.6 | `--json` | Prints plain `[url] - [code-N]` lines even in JSON mode; labels links as `form`; needs a registrable domain, so IP targets are refused |
-| URLFinder | 0.0.3 | `-jsonl -cs` | Prints only when finished, so it gets a `-max-time` below ORCA's timeout; URL-decodes Wayback results, so originals can be lossy |
+| Katana | 1.9.0 | `-jsonl` without bodies | User config file replaced by an empty one, so runs are reproducible; `-disable-unique-filter` is set because Katana otherwise drops URLs whose page body equals an earlier one |
+| GoSpider | 1.1.6 | `--json` | Prints plain `[url] - [code-N]` lines even in JSON mode; labels links as `form`; exits when the host has no registrable domain, so names such as `localhost` are refused |
+| URLFinder | 0.0.3 | `-jsonl -cs` | Exits successfully when an archive fails, so its warnings are parsed and shown; prints only when finished, so it gets a `-max-time` below ORCA's timeout; URL-decodes Wayback results, so originals can be lossy |
 
 ## 8. Job and task lifecycle
 
@@ -247,7 +249,7 @@ Precedence, lowest to highest: built-in defaults, config file, `ORCA_*` environm
 | Command | Purpose |
 |---|---|
 | `orca program create NAME`, `list` | Manage programs **[P1]** |
-| `orca scope add --program P --include R --exclude R`, `list`, `check URL` | Manage and test scope **[P1]** |
+| `orca scope add --program P --include R --exclude R`, `remove`, `list`, `check URL` | Manage and test scope **[P1]** |
 | `orca recon` | Run reconnaissance **[P1]** |
 | `orca jobs list`, `status`, `cancel`, `resume` | Manage runs **[P1]** |
 | `orca results export`, `tree` | Regenerate output from storage **[P1]** |

@@ -1,0 +1,40 @@
+# ORCA example configuration. Pass it with --config or ORCA_CONFIG.
+# Every key is optional; unknown keys are rejected.
+
+# data_dir: /var/lib/orca      # database location (default ~/.local/share/orca)
+profile: standard              # quick, standard, deep or a custom name
+workers: 2                     # tool processes running at the same time
+log_level: warn                # debug, info, warn or error
+
+output:
+  dir: results
+  layout: tree                 # flat or tree
+  by_tool: true                # write by-tool/<tool>.txt in the tree layout
+
+# Only needed when a tool is not on PATH.
+# tools:
+#   katana: {path: /opt/tools/katana}
+
+# Fixed DNS answers, like curl --resolve. Private addresses also need a CIDR
+# rule in the program's scope.
+# resolve:
+#   staging.example.com: 203.0.113.10
+
+profiles:
+  # Change one field of a built-in profile.
+  quick: {depth: 1}
+  # New profiles start from "standard".
+  gentle:
+    tools: [katana]
+    rate_per_host: 1
+    max_requests_per_host: 300
+    timeout: 10m
+
+programs:
+  example-program:
+    # Ceilings. No profile or flag can exceed them.
+    rate_per_host: 5
+    max_requests_per_host: 2000
+    # Sent to in-scope hosts only. Use ${VAR} for secrets.
+    headers:
+      X-Bug-Bounty: your-handle

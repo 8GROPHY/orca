@@ -1,0 +1,298 @@
+// Package proxy enforces scope on the network. External crawlers are pointed
+// at a loopback Proxy, and every request they make passes through a Gate that
+// checks scope, destination address, rate and budget before connecting.
+package proxy
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
+
+	"orca/internal/model"
+	"orca/internal/scope"
+	"orca/internal/urlx"
+)
+
+// Reasons a request was refused.
+const (
+	BlockScope     = "out_of_scope"
+	BlockAddress   = "reserved_address"
+	BlockBudget    = "host_budget"
+	BlockWebSocket = "websocket"
+	BlockMalformed = "malformed"
+)
+
+// BlockedError reports a refused request.
+type BlockedError struct{ Kind, Detail string }
+
+func (e *BlockedError) Error() string { return "blocked (" + e.Kind + "): " + e.Detail }
+
+// GateConfig configures a Gate.
+type GateConfig struct {
+	Policies           []*scope.Policy // every policy must allow a request
+	Resolve            map[string]string
+	Headers            http.Header
+	RatePerHost        float64
+	RateTotal          float64
+	MaxRequestsPerHost int
+}
+
+// Gate is shared by all tasks of a run, so limits hold across tools.
+type Gate struct {
+	cfg       GateConfig
+	total     *rate.Limiter
+	transport *http.Transport
+	ca        *authority
+
+	mu    sync.Mutex
+	hosts map[string]*hostState
+}
+
+type hostState struct {
+	limiter *rate.Limiter
+	used    int
+}
+
+// NewGate builds a Gate.
+func NewGate(cfg GateConfig) (*Gate, error) {
+	ca, err := newAuthority()
+	if err != nil {
+		return nil, err
+	}
+	g := &Gate{cfg: cfg, ca: ca, hosts: map[string]*hostState{}, total: newLimiter(cfg.RateTotal)}
+	g.transport = &http.Transport{
+		Proxy:       nil,
+		DialContext: g.dial,
+		// Reconnaissance must reach hosts with broken certificates, and the
+		// crawlers themselves do not verify them either.
+		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10}, //nolint:gosec
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
+		MaxIdleConnsPerHost:   8,
+		DisableCompression:    true, // pass bodies through unchanged
+	}
+	return g, nil
+}
+
+func newLimiter(perSecond float64) *rate.Limiter {
+	return rate.NewLimiter(rate.Limit(perSecond), max(1, int(perSecond/5)))
+}
+
+// CertPEM returns the certificate tools must trust.
+func (g *Gate) CertPEM() []byte { return g.ca.pem }
+
+// Close releases idle connections.
+func (g *Gate) Close() { g.transport.CloseIdleConnections() }
+
+// Check applies every policy to a URL.
+func (g *Gate) Check(u urlx.URL) scope.Decision {
+	d := scope.Decision{Reason: "no scope policy"}
+	for _, p := range g.cfg.Policies {
+		if d = p.CheckURL(u); !d.Allowed {
+			return d
+		}
+	}
+	return d
+}
+
+// reserve counts a request against the host's budget.
+func (g *Gate) reserve(host string) (*rate.Limiter, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	h := g.hosts[host]
+	if h == nil {
+		h = &hostState{limiter: newLimiter(g.cfg.RatePerHost)}
+		g.hosts[host] = h
+	}
+	if h.used >= g.cfg.MaxRequestsPerHost {
+		return nil, false
+	}
+	h.used++
+	return h.limiter, true
+}
+
+func (g *Gate) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	var ips []netip.Addr
+	if fixed, ok := g.cfg.Resolve[strings.ToLower(host)]; ok {
+		host = fixed
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ips = []netip.Addr{ip}
+	} else if ips, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host); err != nil {
+		return nil, err
+	}
+	d := net.Dialer{Timeout: 10 * time.Second}
+	var errs []error
+	for _, ip := range ips {
+		if dec := g.checkAddr(ip); !dec.Allowed {
+			errs = append(errs, &BlockedError{BlockAddress, fmt.Sprintf("%s: %s", ip.Unmap(), dec.Reason)})
+			continue
+		}
+		// Connect to the checked address, never to the name again.
+		c, err := d.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		if err == nil {
+			return c, nil
+		}
+		errs = append(errs, err)
+	}
+	if len(errs) == 0 {
+		return nil, fmt.Errorf("no addresses for %s", host)
+	}
+	return nil, errors.Join(errs...)
+}
+
+func (g *Gate) checkAddr(ip netip.Addr) scope.Decision {
+	d := scope.Decision{Reason: "no scope policy"}
+	for _, p := range g.cfg.Policies {
+		if d = p.CheckAddr(ip); !d.Allowed {
+			return d
+		}
+	}
+	return d
+}
+
+var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
+	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
+
+func stripHopHeaders(h http.Header) {
+	for _, v := range h.Values("Connection") {
+		for name := range strings.SplitSeq(v, ",") {
+			h.Del(strings.TrimSpace(name))
+		}
+	}
+	for _, name := range hopHeaders {
+		h.Del(name)
+	}
+}
+
+// Hooks receive what happened to a request. They must be safe for concurrent
+// use and may be nil.
+type Hooks struct {
+	Request  func()
+	Observe  func(model.Observation)
+	Redirect func(from, to urlx.URL)
+	Blocked  func(kind, rawURL, detail string)
+}
+
+// Do sends one request if policy allows it. rawURL is the exact URL text that
+// is checked; req.URL must have been parsed from the same text.
+func (g *Gate) Do(req *http.Request, rawURL string, hooks Hooks) (*http.Response, error) {
+	block := func(kind, detail string) (*http.Response, error) {
+		if hooks.Blocked != nil {
+			hooks.Blocked(kind, rawURL, detail)
+		}
+		return nil, &BlockedError{kind, detail}
+	}
+	u, err := urlx.Parse(rawURL)
+	if err != nil {
+		return block(BlockMalformed, err.Error())
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return block(BlockMalformed, "unsupported scheme")
+	}
+	// The host that was checked must be the host that is contacted.
+	if h, err := urlx.NormalizeHost(req.URL.Hostname()); err != nil || h != u.Host {
+		return block(BlockMalformed, "ambiguous host")
+	}
+	if d := g.Check(u); !d.Allowed {
+		return block(BlockScope, d.Reason)
+	}
+	if req.Header.Get("Upgrade") != "" {
+		return block(BlockWebSocket, "protocol upgrades are not supported")
+	}
+	limiter, ok := g.reserve(u.Host)
+	if !ok {
+		return block(BlockBudget, fmt.Sprintf("%d requests already sent to %s", g.cfg.MaxRequestsPerHost, u.Host))
+	}
+	if err := limiter.Wait(req.Context()); err != nil {
+		return nil, err
+	}
+	if err := g.total.Wait(req.Context()); err != nil {
+		return nil, err
+	}
+
+	out := req.Clone(req.Context())
+	out.RequestURI = ""
+	out.Close = false
+	out.URL.Host = u.HostPort()
+	out.Host = u.HostPort()
+	stripHopHeaders(out.Header)
+	for name, vs := range g.cfg.Headers {
+		out.Header[name] = vs
+	}
+	if hooks.Request != nil {
+		hooks.Request()
+	}
+	resp, err := g.transport.RoundTrip(out)
+	if err != nil {
+		var be *BlockedError
+		if errors.As(err, &be) {
+			return block(be.Kind, be.Detail)
+		}
+		return nil, err
+	}
+	if hooks.Observe != nil {
+		ct, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+		hooks.Observe(model.Observation{URL: u, Method: req.Method, Status: resp.StatusCode, ContentType: strings.ToLower(strings.TrimSpace(ct))})
+	}
+	if hooks.Redirect != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		if to, ok := redirectTarget(out.URL, resp.Header.Get("Location")); ok {
+			hooks.Redirect(u, to)
+		}
+	}
+	return resp, nil
+}
+
+func redirectTarget(base *url.URL, location string) (urlx.URL, bool) {
+	if location == "" {
+		return urlx.URL{}, false
+	}
+	ref, err := base.Parse(location)
+	if err != nil {
+		return urlx.URL{}, false
+	}
+	to, err := urlx.Parse(ref.String())
+	return to, err == nil
+}
+
+// Probe finds the scheme a host answers on, preferring https.
+func (g *Gate) Probe(ctx context.Context, host string, hooks Hooks) (string, error) {
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	var errs []error
+	for _, scheme := range []string{"https", "http"} {
+		raw := scheme + "://" + host + "/"
+		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		req, err := http.NewRequestWithContext(pctx, http.MethodGet, raw, nil)
+		if err != nil {
+			cancel()
+			return "", err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; ORCA)")
+		resp, err := g.Do(req, raw, hooks)
+		if err == nil {
+			err = resp.Body.Close()
+			cancel()
+			return raw, err
+		}
+		cancel()
+		errs = append(errs, fmt.Errorf("%s: %w", scheme, err))
+	}
+	return "", errors.Join(errs...)
+}
