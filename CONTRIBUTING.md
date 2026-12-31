@@ -15,5 +15,5 @@ Two rules have no exceptions:
 ## Release
 
 1. Add the version to `CHANGELOG.md` and commit.
-2. Tag the commit and push the tag: `git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0`.
-3. The release workflow builds the binaries and creates a draft release. Check it on GitHub, then publish it.
+2. On GitHub, open Actions > Release > Run workflow and enter the version, such as `v0.1.0`. The workflow builds the binaries and creates a draft release.
+3. Check the draft under Releases, then publish it. Publishing creates the tag.

@@ -1,9 +1,13 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 builds all binaries and creates a draft release.
+# Builds all binaries and creates a draft release. Publishing the draft on
+# GitHub creates the tag.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: New version, for example v0.1.0
+        required: true
 
 permissions:
   contents: write
@@ -19,9 +23,15 @@ jobs:
         with:
           go-version: stable
       - run: go test ./...
+      - name: Tag this checkout
+        run: |
+          printf '%s' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' || { echo "not a version: $TAG"; exit 1; }
+          git tag -- "$TAG"
+        env:
+          TAG: ${{ inputs.tag }}
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
-          args: release --clean
+          args: release --clean --release-notes=CHANGELOG.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

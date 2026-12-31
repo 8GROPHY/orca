@@ -311,7 +311,7 @@ scripts/        maintenance scripts
 - The crawlers are not sandboxed by the operating system. ORCA gives them its proxy as their only route, but a tool that ignored its settings could connect directly.
 - URLFinder's own archive queries are not limited by path rules, rate limits or headers. Its results are scope-checked.
 - On Windows, stopping a run ends the crawler but not programs it started, such as a headless browser. Result files get the permissions of the folder they are in.
-- The macOS builds have not been run on a Mac yet.
+- The full test with all three crawlers has only been run on Linux. The other tests also run on Windows and macOS.
 
 ## Contributing
 

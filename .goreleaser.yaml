@@ -38,3 +38,4 @@ changelog:
 release:
   draft: true # review the release on GitHub before publishing it
   prerelease: auto
+  target_commitish: "{{ .FullCommit }}"
