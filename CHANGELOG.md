@@ -17,6 +17,7 @@ New:
 - **`orca results urls`**, `wordlist` and `openapi` prepare results for other tools. All commands for results have new filters, such as `--status`, `--group`, `--tag`, `--param` and `--min-score`, and use the latest run by default.
 - `orca jobs delete` removes runs from the database.
 - `endpoints` and `routes` are written as CSV too.
+- **A [user manual](https://github.com/8GROPHY/orca/blob/main/docs/manual/README.md)** explains every step, command and setting, and starts with an exercise on a practice site.
 
 Better:
 
