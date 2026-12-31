@@ -265,8 +265,9 @@ func TestGrepFindsTheSame(t *testing.T) {
 		t.Skip("needs GNU grep")
 	}
 	grep := func(command, dir string) string {
-		cmd := exec.Command("sh", "-c", command)
-		cmd.Dir = dir
+		// Not with -c: on Windows, sh turns \\ in its arguments into \.
+		cmd := exec.Command("sh")
+		cmd.Dir, cmd.Stdin = dir, strings.NewReader(command)
 		out, err := cmd.Output()
 		if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() > 1 {
 			t.Fatalf("%s\n%s", command, ee.Stderr)
