@@ -56,7 +56,8 @@ Libraries: `cobra` (CLI), `yaml` (config), `x/net` (Public Suffix List, IDNA), `
     |                                                   v
     |                                     scope proxy (per task) --*--> target
     |                                       scope, IP guard, rate limit,
-    |                                       budget, observed responses
+    |                                       budget, observed responses,
+    |                                       pages shared between crawlers
     v
  stdout lines -> parse -> normalize -> *scope -> batch -> store (dedup by key)
                                                              |
@@ -180,7 +181,17 @@ Every active tool runs with its proxy flag and the proxy environment variables p
 8. Keeps a copy of the first 4 MiB of each body (32 MiB of a source map) while it passes it on, and reads it (section 13). This causes no extra request.
 9. Keeps a crawler from getting lost. Single-page apps answer every address with the same page, and a relative link on it leads to ever longer addresses. A path that repeats the same one to three segments four times in a row is refused before it costs budget. A tool gets the same page under at most five addresses; further copies reach it without content, and so without links. Copies are recognized by a hash that leaves out the address and random values. ORCA itself still reads and records every answer.
 
+10. Shares pages between the crawlers of a run (`share_pages`). Katana and GoSpider open mostly the same pages. The first one to ask gets a page from the target, and the other one gets the same bytes. That costs neither rate nor budget, and nothing is recorded or read twice. The policy is checked before, as for every request.
+
 Refused requests are dropped, counted and audited (`orca audit`). The connection is closed without an answer, so a tool cannot report an ORCA error page as the target's response.
+
+Not every answer is shared:
+
+- Only answers to a GET without a body, `Range`, `Authorization` or a condition such as `If-None-Match`, and only with the status 200, 204, 301, 302, 303, 307, 308, 404 or 410. Refusals such as 403 and 429, and server errors, may be about the crawler or the moment, so each crawler asks for itself.
+- Headers that the answer names in `Vary` have to be the same, except `User-Agent`, which crawlers choose at random. An answer that sets a cookie is shared only with a crawler that sent the same cookies.
+- Only complete pages of up to 4 MiB (32 MiB of a source map).
+
+A crawler that asks for a page while another one is loading it waits up to 10 seconds. The pages are in a temporary file of at most 512 MiB, so memory does not grow with the site. The file has no name on Linux and macOS and is gone when ORCA ends, even if it is killed. On Windows it is deleted at the end of the run, and stays in the folder for temporary files if ORCA is killed. ORCA's own requests never use shared pages, and no page is kept for a later run.
 
 ### Checkpoints
 
@@ -246,6 +257,7 @@ task: queued -> running -> completed
 - Failed tasks retry with exponential backoff up to the profile limit. Permanent errors, such as a missing tool, do not retry.
 - Before a crawl of a host, ORCA looks for a scheme that answers, HTTPS first. All tools share the outcome, so a dead host is contacted once per attempt and not once per attempt and tool. If the name does not resolve, or only to reserved addresses that the scope does not authorize, the task is `skipped` without a retry.
 - Tasks run tool by tool: every target with the first tool, then every target with the next. Tools running at the same time then work on different hosts and do not share one host's rate limit.
+- `workers` is the number of crawlers that run at the same time. A host that does not answer keeps none of them busy: while up to 16 tasks look whether their host answers, others crawl. URLFinder mostly waits for archives, so one URLFinder runs beside the crawlers. With `workers: 1`, only one program runs at a time.
 - The running process renews a lease on the job. If it crashes, the lease expires, the run is shown as `paused`, and `orca jobs resume` re-queues only unfinished tasks.
 - The choices about output (folder, layout, formats, report) are stored with the job. Resuming uses them unless options replace them. `--include-secrets` is not stored: showing secrets is always an explicit choice.
 - A task keeps its statistics across attempts: requests and refusals add up, also those of an interrupted attempt.
@@ -267,6 +279,7 @@ task: queued -> running -> completed
 | Request budget per host | 500 | 5,000 | 50,000 |
 | Task timeout | 5 min | 20 min | 90 min |
 | JavaScript parsing | off | on | on |
+| Crawlers share pages | on | on | on |
 | Hosts expanded | 2 | 10 | 50 |
 | Links between hosts opened | 20 | 200 | 2000 |
 | Endpoints probed | 0 | 0 | 2000 |
@@ -424,6 +437,7 @@ A score says where to look first. It is the sum of factors, between 0 and 100, a
 - **Unit:** scope, normalization, parsing, naming, configuration.
 - **Integration:** engine with scripted adapters covering retry, crash, resume, duplicates and worker counts; the proxy against local servers.
 - **End to end:** the real Katana and GoSpider against a controlled local site that contains out-of-scope traps, and the real URLFinder against a canned archive response. A second site is a single-page app that answers every address; the test probes its API, changes it and expects one alert.
+- **Order and sharing:** a run read by several goroutines gives the same results in the same order; crawlers that share pages find the same as crawlers that do not; the limits hold for both.
 - **Property tests and fuzzing:** imported scope is never wider than the file; the search for fixed texts before a pattern loses no match; the code reader takes any input.
 - **Fixtures:** adapter tests use output captured from the verified versions.
 

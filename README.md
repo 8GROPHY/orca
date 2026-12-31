@@ -89,6 +89,7 @@ Exports replace passwords and sensitive parameter values with <code>REDACTED</co
 - **Endpoints that no page links to.** ORCA reads the scripts, source maps, forms and API descriptions that the crawlers open, and lists what they name, with method and parameters. See [Endpoints in code](#endpoints-in-code).
 - **A place to start.** Every endpoint gets a score with its reasons, and `orca results top` shows the best ones first. See [Where to look first](#where-to-look-first).
 - **What changed.** `orca results diff` compares two runs. `orca monitor` repeats a run every day and sends the changes to Slack, Discord or your own service. See [Watch a program](#watch-a-program).
+- **Fewer requests.** Katana and GoSpider open mostly the same pages. ORCA requests each one once and gives both the answer, which saves time and spares the target. See [Pages that several crawlers open](docs/manual/scanning.md#pages-that-several-crawlers-open).
 - **Scope from the platform's file.** `orca scope import` reads HackerOne and Burp Suite files.
 - **Made for your next tool.** Filtered URL lists, wordlists of the target's own names, and OpenAPI files. See [Use the results elsewhere](#use-the-results-elsewhere).
 - **Follow-up crawling** of new in-scope hosts, and of in-scope links between hosts.
@@ -260,7 +261,7 @@ When the list grows later, ORCA skips the new names until you authorize them:
 orca recon --input subdomains.txt --add-to-scope --tree
 ```
 
-For long lists, `--workers 6` crawls more subdomains at the same time. The limits per host and in total still hold.
+For long lists, `--workers 6` crawls more subdomains at the same time. The limits per host and in total still hold. Subdomains that do not answer do not hold up the others.
 
 **Map a bug bounty program.** Import its scope and start gently:
 

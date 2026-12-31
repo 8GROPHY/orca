@@ -24,6 +24,7 @@ func (g *Gate) Fetch(ctx context.Context, rawURL string, hooks Hooks) error {
 	if g.Opened(u) {
 		return nil
 	}
+	hooks.Shared = nil // see Probe
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)

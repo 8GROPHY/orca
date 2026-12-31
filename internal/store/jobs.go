@@ -233,11 +233,16 @@ func (s *SQLite) RequeueTasks(ctx context.Context, jobSeq int64, failed bool) (i
 }
 
 // ClaimTask implements Store.
-func (s *SQLite) ClaimTask(ctx context.Context, jobSeq int64) (*model.Task, time.Duration, error) {
+func (s *SQLite) ClaimTask(ctx context.Context, jobSeq int64, tools ...string) (*model.Task, time.Duration, error) {
 	now := ms(time.Now())
+	list, err := json.Marshal(append([]string{}, tools...))
+	if err != nil {
+		return nil, 0, err
+	}
+	const match = " AND (?3='[]' OR tool IN (SELECT value FROM json_each(?3)))"
 	t, err := scanTask(s.w.QueryRowContext(ctx, `UPDATE tasks SET state='running', attempts=attempts+1, started_at=?1, finished_at=NULL, error=''
-		WHERE id=(SELECT id FROM tasks WHERE job=?2 AND state IN ('queued','retrying') AND not_before<=?1 ORDER BY not_before, id LIMIT 1)
-		RETURNING `+taskCols, now, jobSeq))
+		WHERE id=(SELECT id FROM tasks WHERE job=?2 AND state IN ('queued','retrying') AND not_before<=?1`+match+` ORDER BY not_before, id LIMIT 1)
+		RETURNING `+taskCols, now, jobSeq, string(list)))
 	if err == nil {
 		return &t, 0, nil
 	}
@@ -245,7 +250,7 @@ func (s *SQLite) ClaimTask(ctx context.Context, jobSeq int64) (*model.Task, time
 		return nil, 0, err
 	}
 	var next sql.NullInt64
-	if err := s.w.QueryRowContext(ctx, "SELECT min(not_before) FROM tasks WHERE job=? AND state IN ('queued','retrying')", jobSeq).Scan(&next); err != nil {
+	if err := s.w.QueryRowContext(ctx, "SELECT min(not_before) FROM tasks WHERE job=?2 AND ?1=?1 AND state IN ('queued','retrying')"+match, now, jobSeq, string(list)).Scan(&next); err != nil {
 		return nil, 0, err
 	}
 	if !next.Valid {
@@ -329,6 +334,7 @@ func (s *SQLite) Stats(ctx context.Context, jobSeq int64) (model.JobStats, error
 		st.TasksByState[string(t.State)]++
 		st.Retries += int64(max(t.Attempts-1, 0))
 		st.Requests += t.Stats.Requests
+		st.Shared += t.Stats.Shared
 		st.CPUMillis += t.Stats.CPUMillis
 		st.MaxRSSKBytes = max(st.MaxRSSKBytes, t.Stats.MaxRSSKBytes)
 		if t.Stats.TimedOut {

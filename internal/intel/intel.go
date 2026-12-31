@@ -52,8 +52,7 @@ type Endpoint struct {
 	Factors []Factor
 	Tags    []string
 
-	known    time.Time // first sighting of any variant in the program
-	own      []string  // sources of what ORCA itself read
+	own      []string // sources of what ORCA itself read
 	params   map[string]bool
 	hitIndex map[string]bool
 	distinct bool // it gave a successful answer that few endpoints share
@@ -103,6 +102,19 @@ type Reader struct {
 // reported. An endpoint always describes all of its URLs, also those that the
 // filter leaves out. Both functions may be nil.
 func (r *Reader) Each(ctx context.Context, url func(model.URLRecord) error, endpoint func(*Endpoint) error) error {
+	if url == nil {
+		return r.each(ctx, nil, nil, endpoint)
+	}
+	return r.each(ctx, nil, func(u model.URLRecord, _ any) error { return url(u) }, endpoint)
+}
+
+// EachPrepared is Each for a caller that has more work with every URL. Several
+// goroutines call prepare at the same time, and url gets the results in order.
+func EachPrepared[T any](ctx context.Context, r *Reader, prepare func(model.URLRecord) T, url func(model.URLRecord, T) error, endpoint func(*Endpoint) error) error {
+	return r.each(ctx, func(u model.URLRecord) any { return prepare(u) }, func(u model.URLRecord, v any) error { return url(u, v.(T)) }, endpoint)
+}
+
+func (r *Reader) each(ctx context.Context, prepare func(model.URLRecord) any, url func(model.URLRecord, any) error, endpoint func(*Endpoint) error) error {
 	if err := r.load(ctx); err != nil {
 		return err
 	}
@@ -114,7 +126,7 @@ func (r *Reader) Each(ctx context.Context, url func(model.URLRecord) error, endp
 	if f.byEndpoint() {
 		// The score of an endpoint is known only after its last URL.
 		keep = map[string]bool{}
-		if err := r.scan(ctx, nil, func(e *Endpoint) error {
+		if err := r.scan(ctx, nil, nil, func(e *Endpoint) error {
 			if f.endpoint(e) {
 				keep[e.Key] = true
 			}
@@ -124,15 +136,20 @@ func (r *Reader) Each(ctx context.Context, url func(model.URLRecord) error, endp
 		}
 	}
 	listed := false // at least one URL of the current endpoint is
-	return r.scan(ctx, func(u model.URLRecord, reported bool) error {
-		if keep != nil && !keep[u.URL.Origin()+u.URL.Path] || !f.url(u, reported) {
+	return r.scan(ctx, func(p *page) {
+		p.listed = (keep == nil || keep[p.key]) && f.url(p.url, p.reported)
+		if p.listed && p.reported && prepare != nil {
+			p.prepared = prepare(p.url)
+		}
+	}, func(p *page) error {
+		if !p.listed {
 			return nil
 		}
 		listed = true
-		if url == nil || !reported {
+		if url == nil || !p.reported {
 			return nil
 		}
-		return url(u)
+		return url(p.url, p.prepared)
 	}, func(e *Endpoint) error {
 		ok := listed
 		listed = false
@@ -217,78 +234,28 @@ func Earlier(ctx context.Context, s store.Store, job model.Job) (*model.Job, err
 	return nil, nil
 }
 
-// scan calls url for every URL and page, and done for every endpoint after its
-// last URL.
-func (r *Reader) scan(ctx context.Context, url func(u model.URLRecord, reported bool) error, done func(*Endpoint) error) error {
-	var cur *Endpoint
-	flush := func() error {
-		if cur == nil {
-			return nil
-		}
-		e := cur
-		cur = nil
-		if err := r.finish(ctx, e); err != nil {
-			return err
-		}
-		return done(e)
-	}
-	add := func(u model.URLRecord, found []model.ContentMatch, reported bool) error {
-		if key := u.URL.Origin() + u.URL.Path; cur == nil || cur.Key != key {
-			if err := flush(); err != nil {
-				return err
-			}
-			cur = newEndpoint(key, u)
-		}
-		r.add(cur, u, found, reported)
-		if url == nil {
-			return nil
-		}
-		return url(u, reported)
-	}
-	// Pages with matches have the same order as URLs. Some of them are not in
-	// the list of URLs, because no tool reported them.
-	matches := r.matches
-	page := func() error {
-		p := matches[0]
-		matches = matches[1:]
-		return add(model.URLRecord{URL: p.URL, RegisteredDomain: p.RegisteredDomain, Observed: p.Observed}, p.Matches, false)
-	}
-	err := r.Store.EachURL(ctx, r.Job.Seq, store.Filter{Domain: r.Filter.Domain, Host: r.Filter.Host}, func(u model.URLRecord) error {
-		for len(matches) > 0 && order(matches[0], u) < 0 {
-			if err := page(); err != nil {
-				return err
-			}
-		}
-		var found []model.ContentMatch
-		if len(matches) > 0 && matches[0].URL.Normalized == u.URL.Normalized {
-			found = matches[0].Matches
-			matches = matches[1:]
-		}
-		return add(u, found, true)
-	})
-	for err == nil && len(matches) > 0 {
-		err = page()
-	}
-	if err != nil {
-		return err
-	}
-	return flush()
-}
-
 // order compares a page with a URL in the way the store sorts them.
 func order(p model.PageMatches, u model.URLRecord) int {
 	return cmp.Or(strings.Compare(p.RegisteredDomain, u.RegisteredDomain), strings.Compare(p.URL.Host, u.URL.Host),
 		strings.Compare(p.URL.Origin()+p.URL.Path, u.URL.Origin()+u.URL.Path), strings.Compare(p.URL.Normalized, u.URL.Normalized))
 }
 
-func newEndpoint(key string, u model.URLRecord) *Endpoint {
-	e := &Endpoint{Key: key, URL: u.URL, RegisteredDomain: u.RegisteredDomain, params: map[string]bool{}, hitIndex: map[string]bool{}}
+// newEndpoint starts an endpoint with the first of its URLs.
+func (r *Reader) newEndpoint(ctx context.Context, p *page) (*Endpoint, error) {
+	u := p.url
+	e := &Endpoint{Key: p.key, URL: u.URL, RegisteredDomain: u.RegisteredDomain, params: map[string]bool{}, hitIndex: map[string]bool{}}
 	groups, hits := analyze.Path(u.URL, u.RegisteredDomain)
 	e.Groups = groups
 	for _, h := range hits {
 		e.hit(Hit{Hit: h})
 	}
-	return e
+	if r.since.IsZero() || p.reported && u.KnownSince.Before(r.since) {
+		return e, nil
+	}
+	// An earlier run may have seen it with another query.
+	known, err := r.Store.KnownBefore(ctx, r.Job.ProgramID, e.Key, r.since)
+	e.New = !known
+	return e, err
 }
 
 // hit keeps the first hit of every lead, so its example depends only on the
@@ -301,24 +268,17 @@ func (e *Endpoint) hit(h Hit) {
 	}
 }
 
-func (r *Reader) add(e *Endpoint, u model.URLRecord, found []model.ContentMatch, reported bool) {
+func (r *Reader) add(e *Endpoint, p *page) {
+	u := p.url
 	e.Variants++
-	e.Reported = e.Reported || reported
-	for _, h := range analyze.Query(u) {
-		e.hit(Hit{Hit: h})
-	}
-	for _, m := range found {
-		if h, ok := analyze.ContentHit(u.URL, m); ok {
-			e.hit(Hit{Hit: h, File: m.File, Line: m.Line})
-		}
+	e.Reported = e.Reported || p.reported
+	for _, h := range p.hits {
+		e.hit(h)
 	}
 	for _, o := range u.Observed {
 		e.Statuses, e.Methods = insert(e.Statuses, o.Status), insert(e.Methods, o.Method)
 		if o.Method != "HEAD" {
 			e.Read[o.Content]++
-		}
-		if o.Status == 500 {
-			e.hit(Hit{Hit: analyze.ServerError(u.URL)})
 		}
 		if e.Title == "" {
 			e.Title = o.Title
@@ -334,24 +294,21 @@ func (r *Reader) add(e *Endpoint, u model.URLRecord, found []model.ContentMatch,
 			}
 		}
 	}
-	e.name(u.URL.ParamNames())
+	e.name(p.params)
 	for _, t := range u.Tools {
 		e.Sources = insert(e.Sources, t)
 	}
-	for _, p := range u.Provenance {
-		if p.Tool == adapter.Builtin {
-			e.own = insert(e.own, p.Source)
+	for _, o := range u.Provenance {
+		if o.Tool == adapter.Builtin {
+			e.own = insert(e.own, o.Source)
 		}
 	}
-	if reported {
+	if p.reported {
 		if e.FirstSeen.IsZero() || u.FirstSeen.Before(e.FirstSeen) {
 			e.FirstSeen = u.FirstSeen
 		}
 		if u.LastSeen.After(e.LastSeen) {
 			e.LastSeen = u.LastSeen
-		}
-		if e.known.IsZero() || u.KnownSince.Before(e.known) {
-			e.known = u.KnownSince
 		}
 	}
 }
@@ -373,7 +330,7 @@ func insert[T cmp.Ordered](list []T, v T) []T {
 }
 
 // finish adds what depends on all variants, and the score.
-func (r *Reader) finish(ctx context.Context, e *Endpoint) error {
+func (r *Reader) finish(e *Endpoint) {
 	for _, rt := range r.routes[e.Key] {
 		if rt.Method != "" {
 			e.NamedMethods = insert(e.NamedMethods, rt.Method)
@@ -385,16 +342,7 @@ func (r *Reader) finish(ctx context.Context, e *Endpoint) error {
 	if e.distinct {
 		e.SameAs = 0
 	}
-	if !r.since.IsZero() && (e.known.IsZero() || !e.known.Before(r.since)) {
-		// An earlier run may have seen it with another query.
-		known, err := r.Store.KnownBefore(ctx, r.Job.ProgramID, e.Key, r.since)
-		if err != nil {
-			return err
-		}
-		e.New = !known
-	}
 	r.Scorer.score(e)
-	return nil
 }
 
 // onlyInCode reports whether nothing but code and API descriptions names the

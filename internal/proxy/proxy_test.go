@@ -90,7 +90,11 @@ func setup(t *testing.T, tlsServer bool, cfg GateConfig, rules ...string) (*reco
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(g.Close)
+	t.Cleanup(func() {
+		if err := g.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	p, err := g.Start(t.Context(), rec.hooks())
 	if err != nil {
 		t.Fatal(err)

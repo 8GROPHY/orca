@@ -66,7 +66,11 @@ func (e *Engine) Run(ctx context.Context, job model.Job) (model.JobState, error)
 	if err != nil {
 		return job.State, err
 	}
-	defer gate.Close()
+	defer func() {
+		if err := gate.Close(); err != nil {
+			e.Log.Warn("temporary file of the run", "error", err)
+		}
+	}()
 
 	ttl := e.leaseTTL
 	if ttl == 0 {
@@ -175,38 +179,98 @@ func (e *Engine) heartbeat(ctx context.Context, stop context.CancelCauseFunc, se
 	}
 }
 
+// maxAhead is how many crawl tasks may look at the same time whether their host
+// answers, besides the tasks that have a slot. That takes no more than a
+// connection, but up to half a minute for a host that does not answer. In a
+// long list of subdomains many do not.
+const maxAhead = 16
+
+// lane is a group of tasks that do not hold up other groups.
+type lane struct {
+	tools []string      // of the tasks; nil means all
+	slots chan struct{} // one for each program that may run at the same time
+
+	// Only loop uses these.
+	busy int // tasks that have a slot or want one
+	away int // tasks that look whether their host answers
+}
+
+// event tells loop what a task does.
+type event struct {
+	lane *lane
+	kind int
+	err  error // of taskDone
+}
+
+const (
+	taskAway = iota // it needs no slot for now
+	taskBack        // it wants a slot again
+	taskDone
+)
+
+// lanes separates the tools that contact targets from those that ask archives.
+// The latter mostly wait for a third party, so one of them runs beside the
+// crawlers, unless the researcher wants one program at a time.
+func (x *execution) lanes() []*lane {
+	crawl, ask := &lane{tools: []string{adapter.Builtin}, slots: make(chan struct{}, x.Workers)}, &lane{slots: make(chan struct{}, 1)}
+	for _, a := range x.tools {
+		if a.Mode() == adapter.Active {
+			crawl.tools = append(crawl.tools, a.Name())
+		} else {
+			ask.tools = append(ask.tools, a.Name())
+		}
+	}
+	if x.Workers == 1 || len(ask.tools) == 0 {
+		crawl.tools = nil
+		return []*lane{crawl}
+	}
+	return []*lane{crawl, ask}
+}
+
 // loop schedules tasks onto a bounded number of goroutines, wave by wave.
 func (x *execution) loop(ctx context.Context) error {
-	done := make(chan error)
+	events := make(chan event)
+	lanes := x.lanes()
 	running := 0
 	var firstErr error
 	for {
-		var wait time.Duration
-		if firstErr == nil && ctx.Err() == nil && running < x.Workers {
-			t, w, err := x.Store.ClaimTask(ctx, x.job.Seq)
+		var wait time.Duration // until the first retry
+		started := false
+		for _, l := range lanes {
+			if firstErr != nil || ctx.Err() != nil || l.busy >= cap(l.slots) || l.away >= maxAhead {
+				continue
+			}
+			t, w, err := x.Store.ClaimTask(ctx, x.job.Seq, l.tools...)
 			switch {
 			case err != nil:
 				if ctx.Err() == nil {
 					firstErr = err
 				}
 			case t != nil:
+				started = true
+				l.busy++
 				running++
-				go func() { done <- x.runTask(ctx, *t) }()
-				continue
-			case w == 0 && running == 0:
-				more, err := x.expand(ctx)
-				if err == nil && more {
-					continue
-				}
-				if ctx.Err() != nil {
-					err = nil
-				}
-				return err
+				tell := func(kind int, err error) { events <- event{l, kind, err} }
+				go func() { tell(taskDone, x.runTask(ctx, *t, l.slots, tell)) }()
+			case w > 0 && (wait == 0 || w < wait):
+				wait = w
 			}
-			wait = w
+		}
+		if started {
+			continue
 		}
 		if running == 0 && (firstErr != nil || ctx.Err() != nil) {
 			return firstErr
+		}
+		if running == 0 && wait == 0 {
+			more, err := x.expand(ctx)
+			if err == nil && more {
+				continue
+			}
+			if ctx.Err() != nil {
+				err = nil
+			}
+			return err
 		}
 		var timer <-chan time.Time
 		if wait > 0 {
@@ -217,10 +281,20 @@ func (x *execution) loop(ctx context.Context) error {
 			stopped = ctx.Done() // otherwise wait for tasks to drain
 		}
 		select {
-		case err := <-done:
-			running--
-			if err != nil && firstErr == nil {
-				firstErr = err
+		case e := <-events:
+			switch e.kind {
+			case taskAway:
+				e.lane.busy--
+				e.lane.away++
+			case taskBack:
+				e.lane.busy++
+				e.lane.away--
+			case taskDone:
+				e.lane.busy--
+				running--
+				if e.err != nil && firstErr == nil {
+					firstErr = e.err
+				}
 			}
 		case <-timer:
 		case <-stopped:

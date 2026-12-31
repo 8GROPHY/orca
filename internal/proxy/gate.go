@@ -71,6 +71,8 @@ type Gate struct {
 	seed   maphash.Seed
 	opened map[uint64]struct{} // hashes of URLs that were answered
 	named  map[string]bool     // hosts that Hooks.Named was told about
+
+	shared *sharedPages
 }
 
 type hostState struct {
@@ -85,7 +87,7 @@ func NewGate(cfg GateConfig) (*Gate, error) {
 		return nil, err
 	}
 	g := &Gate{cfg: cfg, ca: ca, hosts: map[string]*hostState{}, seed: maphash.MakeSeed(), opened: map[uint64]struct{}{}, named: map[string]bool{}, total: newLimiter(cfg.RateTotal),
-		lookup: net.DefaultResolver.LookupNetIP}
+		lookup: net.DefaultResolver.LookupNetIP, shared: newSharedPages()}
 	g.transport = &http.Transport{
 		Proxy:       nil,
 		DialContext: g.dial,
@@ -116,8 +118,12 @@ func newLimiter(perSecond float64) *rate.Limiter {
 // CertPEM returns the certificate tools must trust.
 func (g *Gate) CertPEM() []byte { return g.ca.pem }
 
-// Close releases idle connections.
-func (g *Gate) Close() { g.transport.CloseIdleConnections() }
+// Close releases idle connections and the pages that the crawlers shared. No
+// proxy of the gate may be open anymore.
+func (g *Gate) Close() error {
+	g.transport.CloseIdleConnections()
+	return g.shared.close()
+}
 
 // Check applies every policy to a URL.
 func (g *Gate) Check(u urlx.URL) scope.Decision {
@@ -239,6 +245,11 @@ type Hooks struct {
 	// opened with an empty 204, except for the listed URLs. Such answers do not
 	// come from the target and are never observed or counted.
 	OnlyNew map[string]bool
+	// Shared, when not nil, allows an answer that another crawler of the run
+	// received a moment ago, and is called for each. It is not a request: it
+	// counts neither for the rate nor for the budget, and Observe, Named and
+	// Content already had it.
+	Shared func()
 }
 
 // Content is the body of one response as the target sent it.
@@ -300,6 +311,39 @@ func (g *Gate) Do(req *http.Request, rawURL string, hooks Hooks) (*http.Response
 	if repeats(u.Path) {
 		return block(BlockLoop, "the path repeats itself")
 	}
+	var load *loading
+	if hooks.Shared != nil && shareable(req) {
+		var known *http.Response
+		if known, load, err = g.shared.find(u, req); err != nil {
+			return nil, err
+		}
+		if known != nil {
+			hooks.Shared()
+			hooks.redirect(u, req.URL, known)
+			return known, nil
+		}
+	}
+	resp, err := g.send(req, u, hooks, load, block)
+	if load == nil {
+		return resp, err
+	}
+	if err != nil || !lasting(resp) {
+		g.shared.finish(u, load, nil, nil)
+		return resp, err
+	}
+	head := newSharedHead(u, req, resp)
+	resp.Body = &loadingBody{ReadCloser: resp.Body, end: func(body []byte, complete bool) {
+		if !complete {
+			g.shared.finish(u, load, nil, nil)
+			return
+		}
+		g.shared.finish(u, load, &head, body)
+	}}
+	return resp, nil
+}
+
+// send asks the target for a page that Do has allowed.
+func (g *Gate) send(req *http.Request, u urlx.URL, hooks Hooks, load *loading, block func(kind, detail string) (*http.Response, error)) (*http.Response, error) {
 	limiter, ok := g.reserve(u.Host)
 	if !ok {
 		return block(BlockBudget, fmt.Sprintf("%d requests already sent to %s", g.cfg.MaxRequestsPerHost, u.Host))
@@ -323,6 +367,9 @@ func (g *Gate) Do(req *http.Request, rawURL string, hooks Hooks) (*http.Response
 	if hooks.Request != nil {
 		hooks.Request()
 	}
+	if load != nil {
+		close(load.sent)
+	}
 	resp, err := g.transport.RoundTrip(out)
 	if err != nil {
 		var be *BlockedError
@@ -339,12 +386,18 @@ func (g *Gate) Do(req *http.Request, rawURL string, hooks Hooks) (*http.Response
 		ct, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
 		hooks.Observe(model.Observation{URL: u, Method: req.Method, Status: resp.StatusCode, ContentType: strings.ToLower(strings.TrimSpace(ct))})
 	}
-	if hooks.Redirect != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		if to, ok := redirectTarget(out.URL, resp.Header.Get("Location")); ok {
-			hooks.Redirect(u, to)
-		}
-	}
+	hooks.redirect(u, out.URL, resp)
 	return resp, nil
+}
+
+// redirect reports where an answer points to.
+func (h Hooks) redirect(from urlx.URL, base *url.URL, resp *http.Response) {
+	if h.Redirect == nil || resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return
+	}
+	if to, ok := redirectTarget(base, resp.Header.Get("Location")); ok {
+		h.Redirect(from, to)
+	}
 }
 
 // repeats reports whether a path contains the same one to three segments four
@@ -383,6 +436,7 @@ const userAgent = "Mozilla/5.0 (compatible; ORCA)"
 // Probe finds the scheme a host answers on, preferring https. It returns
 // ErrNoAddress when trying again cannot help.
 func (g *Gate) Probe(ctx context.Context, host string, hooks Hooks) (string, error) {
+	hooks.Shared = nil // crawlers do not call themselves ORCA, and may get another page
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}

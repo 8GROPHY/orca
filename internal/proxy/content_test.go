@@ -53,7 +53,11 @@ func TestContentHook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(g.Close)
+	t.Cleanup(func() {
+		if err := g.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	seen := make(chan Content, 20)
 	p, err := g.Start(t.Context(), Hooks{Content: func(c Content) { seen <- c }})
 	if err != nil {
@@ -155,7 +159,11 @@ func TestRepeatedPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(g.Close)
+	t.Cleanup(func() {
+		if err := g.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	seen := make(chan Content, 20)
 	p, err := g.Start(t.Context(), Hooks{Content: func(c Content) { seen <- c }, Repeated: func(c Content) bool { return c.URL.Path != "/new" }})
 	if err != nil {

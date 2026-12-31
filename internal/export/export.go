@@ -263,7 +263,10 @@ func (w *writer) run(ctx context.Context, s store.Store, job model.Job) error {
 		}
 	}
 	in := intel.Reader{Store: s, Job: job, Filter: w.o.Filter, Scorer: w.o.Scorer}
-	err = in.Each(ctx, w.add, w.endpoint)
+	err = intel.EachPrepared(ctx, &in, func(r model.URLRecord) prepared {
+		rec, err := newRecord(r, !w.o.IncludeSecrets, w.o.Formats)
+		return prepared{rec, err}
+	}, w.add, w.endpoint)
 	if err := errors.Join(err, w.closeHost(), w.closeDomain(), w.all.close()); err != nil {
 		return err
 	}
@@ -273,7 +276,16 @@ func (w *writer) run(ctx context.Context, s store.Store, job model.Job) error {
 	return w.writeTrees(job.Program+"/"+job.ID, allDir)
 }
 
-func (w *writer) add(r model.URLRecord) error {
+// prepared is a record or why there is none.
+type prepared struct {
+	*record
+	err error
+}
+
+func (w *writer) add(r model.URLRecord, rec prepared) error {
+	if rec.err != nil {
+		return rec.err
+	}
 	if r.RegisteredDomain != w.domainName || r.URL.Host != w.hostName {
 		if err := w.closeHost(); err != nil {
 			return err
@@ -297,9 +309,8 @@ func (w *writer) add(r model.URLRecord) error {
 	d.URLs++
 	d.Hosts[len(d.Hosts)-1].URLs++
 	w.tree.add(r.URL)
-	rec := newRecord(r, !w.o.IncludeSecrets)
 	for _, l := range w.levels() {
-		if err := l.add(rec); err != nil {
+		if err := l.add(rec.record); err != nil {
 			return err
 		}
 	}
@@ -313,7 +324,7 @@ func (w *writer) add(r model.URLRecord) error {
 				}
 				w.byTool[tool] = f
 			}
-			if err := f.uniqueLine(rec.endpointKey, rec.URL); err != nil {
+			if err := f.uniqueLine(rec.line.key, rec.URL); err != nil {
 				return err
 			}
 		}
@@ -336,8 +347,12 @@ func (w *writer) levels() []*level {
 func (w *writer) endpoint(e *intel.Endpoint) error {
 	if e.Reported {
 		rec := NewEndpoint(e, !w.o.IncludeSecrets)
+		encoded, err := newLine(w.o.Formats, rec, "", "", rec.cells)
+		if err != nil {
+			return err
+		}
 		for _, l := range w.levels() {
-			if err := l.addEndpoint(rec); err != nil {
+			if err := l.addEndpoint(rec, encoded); err != nil {
 				return err
 			}
 		}

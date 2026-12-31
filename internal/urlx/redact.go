@@ -15,6 +15,8 @@ var sensitiveParts = []string{
 	"samlresponse", "secret", "sessionid", "phpsessid", "signature", "token",
 }
 
+var separators = strings.NewReplacer("_", "", "-", "", ".", "")
+
 // SensitiveParam reports whether a parameter name conventionally carries a
 // credential.
 func SensitiveParam(name string) bool {
@@ -22,7 +24,7 @@ func SensitiveParam(name string) bool {
 	if sensitiveExact[n] {
 		return true
 	}
-	n = strings.NewReplacer("_", "", "-", "", ".", "").Replace(n)
+	n = separators.Replace(n)
 	for _, p := range sensitiveParts {
 		if strings.Contains(n, p) {
 			return true

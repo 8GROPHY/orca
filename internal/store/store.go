@@ -70,9 +70,10 @@ type Store interface {
 	RequeueTasks(ctx context.Context, jobSeq int64, failed bool) (int64, error)
 	CancelTasks(ctx context.Context, jobSeq int64) error
 
-	// ClaimTask atomically claims the next due task. With none due it returns
-	// nil and the time until the next retry, or 0 when nothing is left.
-	ClaimTask(ctx context.Context, jobSeq int64) (*model.Task, time.Duration, error)
+	// ClaimTask atomically claims the next due task, of the given tools or of
+	// any. With none due it returns nil and the time until the next retry, or 0
+	// when nothing is left.
+	ClaimTask(ctx context.Context, jobSeq int64, tools ...string) (*model.Task, time.Duration, error)
 	// FinishTask records the outcome. notBefore applies to retrying tasks.
 	FinishTask(ctx context.Context, task model.Task, notBefore time.Time) error
 	// AddTasks adds discovered targets and tasks, ignoring existing ones.

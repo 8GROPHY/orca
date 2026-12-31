@@ -31,7 +31,7 @@ If a setting comes from several places, the later one in this list wins: built-i
 |---|---|---|
 | `data_dir` | Folder of the database | `.local/share/orca` in your home directory |
 | `profile` | Profile for runs without `--profile` | `standard` |
-| `workers` | Crawlers that run at the same time, from 1 to 64 | `2` |
+| `workers` | Crawlers that run at the same time, from 1 to 64. With 2 or more, URLFinder runs beside them | `2` |
 | `log_level` | `debug`, `info`, `warn` or `error` | `warn` |
 | `output.dir` | Folder for results | `results` in the current folder |
 | `output.layout` | `flat`, or `tree` for folders per domain and host | `flat` |
@@ -106,6 +106,7 @@ orca --config orca.yaml recon --program acme --input targets.txt --profile gentl
 | `expand_hosts` | New hosts in scope that are crawled too | 2 | 10 | 50 |
 | `follow_urls` | Links from one host to another in scope that are opened | 20 | 200 | 2000 |
 | `probe_urls` | Endpoints that are opened as with `--probe` | 0 | 0 | 2000 |
+| `share_pages` | Request a page once for all crawlers of a run, see [Pages that several crawlers open](scanning.md#pages-that-several-crawlers-open) | true | true | true |
 
 ## programs
 

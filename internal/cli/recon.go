@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -519,22 +520,26 @@ func (a *app) reportRejected(p model.Program, ts []model.Target, noExport bool, 
 	}
 }
 
+// detect asks the tools for their versions and options, all at the same time.
 func (a *app) detect(ctx context.Context, tools []string) (engine.ToolRunner, error) {
 	own, _ := version()
 	r := engine.ToolRunner{adapter.Builtin: {Version: own}}
-	var errs []error
-	for _, name := range tools {
-		ad, err := adapter.Get(name)
-		if err != nil {
-			errs = append(errs, err)
-			continue
+	infos, errs := make([]adapter.Info, len(tools)), make([]error, len(tools))
+	var wg sync.WaitGroup
+	for i, name := range tools {
+		wg.Go(func() {
+			ad, err := adapter.Get(name)
+			if err == nil {
+				infos[i], err = adapter.Detect(ctx, ad, a.cfg.Tools[name].Path)
+			}
+			errs[i] = err
+		})
+	}
+	wg.Wait()
+	for i, name := range tools {
+		if errs[i] == nil {
+			r[name] = infos[i]
 		}
-		info, err := adapter.Detect(ctx, ad, a.cfg.Tools[name].Path)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		r[name] = info
 	}
 	return r, errors.Join(errs...)
 }
@@ -703,6 +708,9 @@ func (a *app) printReport(r runReport) {
 		blocked += n
 	}
 	fmt.Fprintf(w, "  Requests      %d sent, %d blocked\n", st.Requests, blocked)
+	if st.Shared > 0 {
+		fmt.Fprintf(w, "  Saved         %d requests, because one crawler had already received the page\n", st.Shared)
+	}
 	if n := st.Blocked[proxy.BlockWrite]; n > 0 {
 		fmt.Fprintf(w, "  Not sent      %d of the blocked requests could change data, such as POST. Their addresses are in the results\n", n)
 	}

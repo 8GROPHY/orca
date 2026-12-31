@@ -189,11 +189,19 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, raw string) {
 		resp.Header.Del("Content-Length") // truncated below
 	}
 	header, body, captured := resp.Header, io.LimitReader(resp.Body, p.limit), (*capture)(nil)
+	_, known := resp.Body.(sharedBody)
 	if p.hooks.Content != nil && r.Method != http.MethodHead {
 		captured = &capture{r: body, limit: captureLimit(r.URL)}
 		body = captured
-		// Also when the tool hangs up early: what it read was read.
-		defer func() { p.hooks.content(captured, r.Method, resp, raw) }()
+		defer func() {
+			if l, ok := resp.Body.(*loadingBody); ok && captured.complete && !captured.dropped {
+				l.share(captured.buf.Bytes())
+			}
+			// Also when the tool hangs up early: what it read was read.
+			if !known {
+				p.hooks.content(captured, r.Method, resp, raw)
+			}
+		}()
 	}
 	if captured != nil && p.hooks.Repeated != nil && r.Method == http.MethodGet && resp.StatusCode == http.StatusOK &&
 		strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html") {

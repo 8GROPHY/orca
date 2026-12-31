@@ -130,8 +130,8 @@ func (t Task) Host() string {
 	return t.Seed
 }
 
-// TaskStats describes one task's latest execution. Requests and Blocked count
-// all of its executions.
+// TaskStats describes one task's latest execution. Requests, Shared and Blocked
+// count all of its executions.
 type TaskStats struct {
 	ToolVersion  string         `json:"tool_version,omitempty"`
 	DurationMS   int64          `json:"duration_ms"`
@@ -141,6 +141,7 @@ type TaskStats struct {
 	Invalid      int64          `json:"invalid_urls"`
 	OutOfScope   int64          `json:"out_of_scope"`
 	Requests     int64          `json:"requests"`
+	Shared       int64          `json:"shared_pages,omitempty"` // that another crawler had received, so no request was needed
 	Blocked      map[string]int `json:"blocked_requests,omitempty"`
 	TimedOut     bool           `json:"timed_out,omitempty"`
 	BudgetHit    bool           `json:"budget_exhausted,omitempty"`
@@ -314,6 +315,7 @@ type JobStats struct {
 	OutOfScope   int64            `json:"out_of_scope_urls"`
 	Routes       int64            `json:"routes"` // named by scripts, forms and API descriptions
 	Requests     int64            `json:"requests"`
+	Shared       int64            `json:"shared_pages"` // answers to a crawler without a request
 	Blocked      map[string]int   `json:"blocked_requests"`
 	TasksByState map[string]int64 `json:"tasks_by_state"`
 	Retries      int64            `json:"task_retries"`

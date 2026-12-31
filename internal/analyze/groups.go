@@ -10,7 +10,7 @@ type Group struct {
 	Pattern string // like Rule.Pattern, applied to the path; empty for derived groups
 
 	re    *regexp.Regexp
-	needs []string // see possible
+	needs []string // see textIndex
 }
 
 // Grep returns a command that finds the group in a list of URLs.
