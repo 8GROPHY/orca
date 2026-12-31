@@ -25,12 +25,14 @@ func setup(t *testing.T) []string {
 	t.Helper()
 	t.Setenv("ORCA_CONFIG", "")
 	dir := t.TempDir()
-	// A passive tool that needs no network.
+	// A passive tool that needs no network. It fails while a file named "fail"
+	// is beside it.
 	tool, script := filepath.Join(dir, "urlfinder"), `#!/bin/sh
 case "$1" in
 -version) echo "Current Version: v0.0.3";;
 -h) printf ' -list\n -jsonl\n -collect-sources\n -proxy\n -no-color\n -disable-update-check\n -max-time\n -timeout\n -field-scope\n';;
-*) echo '{"url":"https://example.com/a?id=1","sources":["waybackarchive"]}'; echo '{"url":"https://out.test/","sources":["x"]}';;
+*) [ -e "$(dirname "$0")/fail" ] && exit 1
+echo '{"url":"https://example.com/a?id=1","sources":["waybackarchive"]}'; echo '{"url":"https://out.test/","sources":["x"]}';;
 esac
 `
 	if runtime.GOOS == "windows" {
@@ -40,6 +42,7 @@ if "%1"=="-h" (
 for %%f in (list jsonl collect-sources proxy no-color disable-update-check max-time timeout field-scope) do echo  -%%f
 exit /b 0
 )
+if exist "%~dp0fail" exit /b 1
 echo {"url":"https://example.com/a?id=1","sources":["waybackarchive"]}
 echo {"url":"https://out.test/","sources":["x"]}
 `
@@ -48,7 +51,7 @@ echo {"url":"https://out.test/","sources":["x"]}
 		t.Fatal(err)
 	}
 	conf := filepath.Join(dir, "orca.yaml")
-	if err := os.WriteFile(conf, []byte("data_dir: "+dir+"/data\noutput: {dir: "+dir+"/results}\ntools: {urlfinder: {path: "+tool+"}}\n"), 0o600); err != nil {
+	if err := os.WriteFile(conf, []byte("data_dir: "+dir+"/data\noutput: {dir: "+dir+"/results}\ntools: {urlfinder: {path: "+tool+"}}\nprofiles: {once: {retries: 0}}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return []string{"--config", conf}
@@ -91,11 +94,121 @@ func TestStandaloneWorkflow(t *testing.T) {
 	}
 	exports := filepath.Join(t.TempDir(), "exports")
 	run(0, "results", "export", "--run", rep.Run, "--format", "txt,csv", "--output-layout", "flat", "--output-dir", exports)
-	if _, err := os.Stat(filepath.Join(exports, "example.com", rep.Run, "urls.csv")); err != nil {
-		t.Error(err)
+	if got := extensions(t, filepath.Join(exports, "example.com", rep.Run)); got != ".csv .txt" {
+		t.Errorf("export wrote %s", got)
 	}
 	if out, _ := run(0, "results", "tree", "--run", rep.Run); !strings.Contains(out, "└── a ?id") {
 		t.Errorf("tree:\n%s", out)
+	}
+}
+
+// extensions lists the file types below dir, except for ORCA's marker file.
+func extensions(t *testing.T, dir string) string {
+	t.Helper()
+	var out []string
+	if err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && d.Name() != ".orca-run" {
+			out = append(out, filepath.Ext(p))
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(out)
+	return strings.Join(slices.Compact(out), " ")
+}
+
+func TestOutputFormats(t *testing.T) {
+	base := setup(t)
+	run := func(want int, args ...string) (runReport, string) {
+		t.Helper()
+		code, out, errOut := orca(t, "", append(append(base[:2:2], "--json"), args...)...)
+		if code != want {
+			t.Fatalf("orca %v exited with %d, want %d\n%s%s", args, code, want, out, errOut)
+		}
+		var rep runReport
+		if err := json.Unmarshal([]byte(out), &rep); err != nil {
+			t.Fatal(err)
+		}
+		return rep, errOut
+	}
+	recon := []string{"recon", "--target", "example.com", "--tools", "urlfinder", "--profile", "once"}
+	for args, want := range map[string]string{
+		"":                                 ".txt",
+		"--tree":                           ".txt",
+		"--format txt":                     ".txt",
+		"--format json":                    ".json",
+		"--tree --format json":             ".json",
+		"--format jsonl":                   ".jsonl",
+		"--format csv --tree":              ".csv",
+		"--format txt,json":                ".json .txt",
+		"--format .JSON --format txt,json": ".json .txt",
+	} {
+		rep, _ := run(0, append(recon[:len(recon):len(recon)], strings.Fields(args)...)...)
+		if got := extensions(t, rep.Output); got != want {
+			t.Errorf("recon %s wrote %s, want %s", args, got, want)
+		}
+		reported := strings.Fields("." + strings.Join(rep.Formats, " ."))
+		slices.Sort(reported)
+		if strings.Join(reported, " ") != want {
+			t.Errorf("recon %s reported the formats %q", args, rep.Formats)
+		}
+	}
+	if rep, _ := run(0, append(recon[:len(recon):len(recon)], "--no-export")...); rep.Output != "" || rep.Formats != nil {
+		t.Errorf("--no-export reported %+v", rep)
+	}
+
+	// Resuming keeps the formats of the run unless told otherwise.
+	fail := filepath.Join(filepath.Dir(base[1]), "fail")
+	if err := os.WriteFile(fail, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	broken, _ := run(exitFailure, append(recon[:len(recon):len(recon)], "--format", "json")...)
+	if got := extensions(t, broken.Output); got != ".json" {
+		t.Errorf("a failed run wrote %s", got)
+	}
+	if rep, _ := run(exitFailure, "jobs", "resume", broken.Run); extensions(t, rep.Output) != ".json" {
+		t.Errorf("resuming changed the format to %s", extensions(t, rep.Output))
+	}
+	if rep, _ := run(exitFailure, "jobs", "resume", broken.Run, "--format", "csv"); extensions(t, rep.Output) != ".csv" {
+		t.Errorf("--format was ignored when resuming: %s", extensions(t, rep.Output))
+	}
+	if err := os.Remove(fail); err != nil {
+		t.Fatal(err)
+	}
+	if rep, _ := run(0, "jobs", "resume", broken.Run); extensions(t, rep.Output) != ".csv" || rep.Stats.UniqueURLs != 1 {
+		t.Errorf("resumed run %+v wrote %s", rep, extensions(t, rep.Output))
+	}
+}
+
+func TestFormatErrors(t *testing.T) {
+	base := setup(t)
+	recon := "recon --tools urlfinder --target example.com "
+	for args, want := range map[string]string{
+		recon + "--format xml":                   `unsupported format "xml"; use one or more of txt, json, jsonl, csv`,
+		recon + "--format txt,xml":               `unsupported format "xml"`,
+		recon + "--format=":                      "a format is empty",
+		recon + "--format txt, json":             "a format is empty",
+		recon + "--format txt json":              "separate formats with commas, as in --format txt,json",
+		recon + "--format":                       "flag needs an argument",
+		recon + "--format json --no-export":      "--format conflicts with --no-export",
+		recon + "stray":                          "unknown command",
+		"jobs resume x --format xml":             `unsupported format "xml"`,
+		"jobs resume x --format txt --no-export": "--format conflicts with --no-export",
+		"results export --run x --format xml":    `unsupported format "xml"`,
+		"results export --run x --format a b":    `unsupported format "a"`,
+	} {
+		code, out, errOut := orca(t, "", append(base[:2:2], strings.Fields(args)...)...)
+		if code != exitUsage || out != "" || !strings.Contains(errOut, want) {
+			t.Errorf("orca %s exited with %d and %q, want %q\n%s", args, code, errOut, want, out)
+		}
+	}
+	// All of these are refused before anything is stored or written.
+	if _, out, _ := orca(t, "", append(base[:2:2], "program", "list")...); strings.Contains(out, "example") {
+		t.Errorf("a refused run left a program behind:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(base[1]), "results")); !os.IsNotExist(err) {
+		t.Errorf("a refused run wrote results: %v", err)
 	}
 }
 
@@ -164,7 +277,7 @@ func TestSubdomainList(t *testing.T) {
 	}
 
 	// The scope is exactly the list.
-	rep, _ := recon(0, "# from a file\nExample.com\napi.example.com\nexample.com\n*.example.com\nhttps://www.example.com/app/x?q=1\n")
+	rep, _ := recon(0, "# from a file\nExample.com\napi.example.com\nexample.com\n*.example.com\nhttps://www.example.com/app/x?q=1\n", "--format", "jsonl,txt")
 	if got, want := scopeOf("example.com"), "RULE include api.example.com include example.com include https://www.example.com/app/"; got != want {
 		t.Errorf("scope is %q, want %q", got, want)
 	}
@@ -182,6 +295,29 @@ func TestSubdomainList(t *testing.T) {
 	}
 	if want := []string{"api.example.com archives_only 0", "example.com archives_only 1", "www.example.com skipped 1"}; !slices.Equal(got, want) {
 		t.Errorf("hosts %q, want %q", got, want)
+	}
+
+	// The hosts file is itself an input list.
+	hosts, err := os.ReadFile(filepath.Join(rep.Output, "hosts.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# host\tstatus\turls\tdetail\napi.example.com\tarchives_only\t0\n"; !strings.HasPrefix(string(hosts), want) {
+		t.Errorf("hosts.txt %q", hosts)
+	}
+	if again, msg := recon(0, string(hosts)); extensions(t, again.Output) != ".txt" || strings.Contains(msg, "Skipped \"api.example.com") {
+		t.Errorf("hosts.txt as input: %q", msg)
+	}
+
+	// Long lists of skipped targets point to a file that exists.
+	list := "example.com\n"
+	for i := range 12 {
+		list += fmt.Sprintf("*.s%d.example.com\n", i)
+	}
+	if rep, msg := recon(0, list); !strings.Contains(msg, "summary.txt lists all") {
+		t.Errorf("no pointer in %q", msg)
+	} else if b, err := os.ReadFile(filepath.Join(rep.Output, "summary.txt")); err != nil || !strings.Contains(string(b), "\"*.s11.example.com\": wildcards are scope rules") {
+		t.Errorf("summary.txt %q %v", b, err)
 	}
 
 	// A longer list does not widen an existing scope by itself.

@@ -14,7 +14,7 @@
 [![Linux, macOS and Windows](https://img.shields.io/badge/runs%20on-Linux%20%7C%20macOS%20%7C%20Windows-3f5662?labelColor=24292e)](#install)
 [![MIT License](https://img.shields.io/badge/license-MIT-c93a20?labelColor=24292e)](LICENSE)
 
-**[Install](#install)** · **[Quick start](#quick-start)** · **[Use cases](#use-cases)** · **[Commands](#commands)** · **[Results](#results)** · **[Configuration](#configuration)** · **[Roadmap](#roadmap)** · **[Design](docs/SPEC.md)**
+**[Install](#install)** · **[Quick start](#quick-start)** · **[Use cases](#use-cases)** · **[Commands](#commands)** · **[Results](#results)** · **[Output formats](#output-formats)** · **[Configuration](#configuration)** · **[Roadmap](#roadmap)** · **[Design](docs/SPEC.md)**
 
 </div>
 
@@ -88,6 +88,7 @@ Exports replace passwords and sensitive parameter values with <code>REDACTED</co
 
 - **Follow-up crawling** of new in-scope hosts, and of in-scope links between hosts.
 - **Safe by default.** Private and reserved addresses are refused unless your scope names them.
+- **Only the files you ask for.** `--format` picks TXT, JSON, JSON Lines or CSV. See [Output formats](#output-formats).
 - **One binary, no services.** Storage is a local SQLite file.
 
 ORCA discovers and organizes. It does not exploit anything, and it does not claim that a URL is vulnerable.
@@ -194,7 +195,9 @@ orca scope check --program acme https://api.example.com/v1
 orca recon --program acme --input targets.txt --profile standard --tree
 ```
 
-`--input` takes hosts, URLs or JSON Lines, including ORCA's own `urls.jsonl` and `hosts.jsonl`. Use `-` for standard input.
+`--input` takes hosts, URLs or JSON Lines, including ORCA's own `urls` and `hosts` files in `.txt` and `.jsonl` format. Use `-` for standard input.
+
+Results are `.txt` files unless you choose [another format](#output-formats), for example with `--format json`.
 
 ### Scope rules
 
@@ -214,7 +217,7 @@ orca recon --program acme --input targets.txt --profile standard --tree
 subfinder -d example.com -silent | orca recon --input - --tree
 ```
 
-Only hosts on the list are requested. Other subdomains that turn up are written to `out-of-scope.jsonl`. The program is named after the registered domain, here `example.com`. `hosts.jsonl` says what became of each subdomain:
+Only hosts on the list are requested. Other subdomains that turn up are written to `out-of-scope.txt`. The program is named after the registered domain, here `example.com`. `hosts.txt` says what became of each subdomain:
 
 | Status | Meaning |
 |---|---|
@@ -292,25 +295,27 @@ Main options of `orca recon`:
 | `--tools` | Comma-separated list of `katana`, `gospider`, `urlfinder` |
 | `--depth`, `--rate`, `--timeout`, `--workers` | Crawl depth, requests per second per host, time limit per tool run, parallel tool runs |
 | `--headless` | Let Katana drive an installed Chrome |
+| `--format` | Result file formats: `txt` (default), `json`, `jsonl`, `csv`, or several as in `txt,json`; see [Output formats](#output-formats) |
 | `--tree`, `--output-layout` | Tree or flat results |
 | `--output-dir`, `--no-export` | Where to write results, or store them only |
 | `--include-secrets` | Turn redaction off |
 
-Every command has `--help`. Global options are `--config`, `--data-dir`, `--json` and `--log-level`.
+Every command has `--help`. Global options are `--config`, `--data-dir`, `--json` and `--log-level`. `--json` prints a command's own output as JSON; it does not choose the result files.
 
 **Exit codes:** 0 success, 1 failure, 2 usage error, 3 partially completed (see `orca jobs status RUN_ID`), 4 nothing in scope, 130 interrupted.
 
 ## Results
 
+With `--tree` and the default `.txt` format:
+
 ```
 results/<program>/<run>/
-├── manifest.json          run state and a checksum for every file
-├── summary.json           statistics
-├── hosts.jsonl            outcome and number of URLs for every target host
-├── out-of-scope.jsonl     seen but never requested
+├── summary.txt            run state, totals and skipped targets
+├── hosts.txt              outcome and number of URLs for every target host
+├── out-of-scope.txt       seen but never requested
 ├── _all/                  the whole run
-│   ├── urls.txt           urls.jsonl, endpoints.jsonl
-│   ├── urls.tree.txt      urls.tree.json
+│   ├── urls.txt
+│   ├── urls.tree.txt      the URLs as a tree
 │   ├── javascript.txt
 │   └── parameterized.txt
 └── example.com/
@@ -318,6 +323,8 @@ results/<program>/<run>/
     └── api.example.com/   the same files for this host
         └── by-tool/       URLs per tool
 ```
+
+Without `--tree`, the files of `_all/` are written directly into the run's folder, and there are no folders per domain and host.
 
 Part of a `urls.tree.txt`, from a run against a test site:
 
@@ -337,7 +344,113 @@ example.test
     └── search ?page&q
 ```
 
-In `urls.jsonl`, `observed` holds the status codes ORCA saw itself. A URL without it was found but not requested.
+## Output formats
+
+`--format` chooses the type of the result files. **ORCA writes only the formats you name.** Without the option, it writes `.txt` files only.
+
+```sh
+orca recon --target example.com                     # .txt files (the default)
+orca recon --target example.com --format txt        # the same, spelled out
+orca recon --target example.com --format json       # .json files only
+orca recon --target example.com --format txt,json   # both
+```
+
+| Value | Good for | Result files | Files about the run |
+|---|---|---|---|
+| `txt` | Reading, and passing URLs to other tools | `urls.txt`, `urls.tree.txt`, `javascript.txt`, `parameterized.txt`, and `by-tool/` with `--tree` | `summary.txt`, `hosts.txt`, `out-of-scope.txt` |
+| `json` | Scripts that load a whole file | `urls.json`, `urls.tree.json`, `endpoints.json` | `manifest.json`, `summary.json`, `hosts.json`, `out-of-scope.json` |
+| `jsonl` | Large results, one JSON record per line | `urls.jsonl`, `endpoints.jsonl` | `hosts.jsonl`, `out-of-scope.jsonl` |
+| `csv` | Spreadsheets | `urls.csv` | `hosts.csv`, `out-of-scope.csv` |
+
+The only other file is `.orca-run`, a small marker in every run's folder. ORCA uses it to recognize its own results, so that it never replaces anything else.
+
+### Output options
+
+These work with `orca recon`, `orca jobs resume` and `orca results export`:
+
+| Option | Purpose | Accepted values | Default |
+|---|---|---|---|
+| `--format` | File formats to write | `txt`, `json`, `jsonl`, `csv`; several are separated by commas, without spaces | `txt`; `jobs resume` keeps the formats the run already has |
+| `--tree` | One folder per registered domain and host | None; the same as `--output-layout tree` | Off |
+| `--output-layout` | Folder layout | `flat`, `tree` | `flat`, or the configured layout |
+| `--output-dir` | Where to write results | A folder | `results`, or the configured folder |
+| `--include-secrets` | Turn redaction off | None | Off |
+| `--no-export` | Store the run without writing files; not for `results export` | None; cannot be combined with `--format` | Off |
+
+Upper case and a leading dot are accepted, so `--format .TXT` works too.
+
+### Examples
+
+**A plain list of URLs for another tool:**
+
+```sh
+orca recon --target example.com --format txt --output-dir ./out
+cat ./out/example.com/*/urls.txt
+```
+
+```
+https://example.com/a?id=1
+https://example.com/js/app.js
+```
+
+**JSON for a script:**
+
+```sh
+orca recon --target example.com --format json --output-dir ./out-json
+jq -r '.[] | select(.params) | .url' ./out-json/example.com/*/urls.json
+```
+
+One entry of `urls.json`, spread over several lines here:
+
+```json
+{
+  "url": "https://example.com/a?id=1",
+  "scheme": "https",
+  "host": "example.com",
+  "port": 443,
+  "registered_domain": "example.com",
+  "path": "/a",
+  "query": "id=1",
+  "params": ["id"],
+  "sources": ["urlfinder"],
+  "provenance": [
+    {"tool": "urlfinder", "source": "waybackarchive", "original": "https://example.com/a?id=1"}
+  ],
+  "first_seen": "2026-12-31T03:05:35.736Z",
+  "last_seen": "2026-12-31T03:05:35.736Z"
+}
+```
+
+`urls.jsonl` has the same records, one per line. In both, `observed` holds the status codes ORCA saw itself. A URL without it was found but not requested.
+
+**Another format later, without crawling again.** Every run stays in ORCA's database:
+
+```sh
+orca results export --run RUN_ID --format json --output-dir ./exports
+```
+
+ORCA does not overwrite finished results. To replace them, add `--force`; the folder then holds only the new formats.
+
+### Formats and the tree
+
+`--tree` and `--format` are independent: `--tree` chooses the folders, and `--format` chooses the files in each of them.
+
+```sh
+orca recon --input subdomains.txt --tree --format json
+```
+
+This writes `urls.json`, `urls.tree.json` and `endpoints.json` for the whole run, for every registered domain and for every host. The URL tree itself is `urls.tree.txt` or `urls.tree.json`; `jsonl` and `csv` have no tree file. `orca results tree --run RUN_ID` prints the tree of any run, whatever its formats.
+
+### Mistakes ORCA catches
+
+These end with exit code 2 before anything is crawled or written:
+
+| Command line | Message |
+|---|---|
+| `--format xml` | `unsupported format "xml"; use one or more of txt, json, jsonl, csv` |
+| `--format txt json` | `unexpected argument "json"; separate formats with commas, as in --format txt,json` |
+| `--format json --no-export` | `--format conflicts with --no-export, which writes no files` |
+| `--tree --output-layout flat` | `--tree conflicts with --output-layout flat` |
 
 ## Configuration
 

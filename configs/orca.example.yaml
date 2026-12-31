@@ -9,7 +9,7 @@ log_level: warn                # debug, info, warn or error
 output:
   dir: results
   layout: tree                 # flat or tree
-  by_tool: true                # write by-tool/<tool>.txt in the tree layout
+  by_tool: true                # write by-tool/<tool>.txt (tree layout, txt format)
 
 # Only needed when a tool is not on PATH.
 # tools:

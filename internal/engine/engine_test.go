@@ -483,7 +483,7 @@ func snapshot(t *testing.T, dir, run string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || slices.Contains([]string{"manifest.json", "summary.json"}, d.Name()) {
+		if err != nil || d.IsDir() || slices.Contains([]string{"manifest.json", "summary.json", "summary.txt"}, d.Name()) {
 			return err
 		}
 		b, err := os.ReadFile(p)
@@ -550,15 +550,19 @@ func TestResultsDoNotDependOnWorkersOrLayout(t *testing.T) {
 			t.Errorf("workers=%d wrote %d files, want %d", workers, len(tree), len(want))
 		}
 		for p, c := range want {
-			if strings.HasSuffix(p, ".csv") || strings.HasSuffix(p, "urls.json") {
-				continue // these also carry timestamps, in other positions
+			if strings.HasSuffix(p, ".csv") {
+				continue // carries timestamps, in other positions
 			}
 			if tree[p] != c {
 				t.Errorf("workers=%d changed %s", workers, p)
 			}
 		}
 		for p, c := range flat {
-			if tp := filepath.Join("_all", p); p != "out-of-scope.jsonl" && p != "hosts.jsonl" && tree[tp] != c {
+			tp := filepath.Join("_all", p)
+			if strings.HasPrefix(p, "out-of-scope.") || strings.HasPrefix(p, "hosts.") || p == ".orca-run" {
+				tp = p // describes the run, not a level
+			}
+			if tree[tp] != c {
 				t.Errorf("flat %s differs from tree %s", p, tp)
 			}
 		}

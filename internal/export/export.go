@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,12 +23,6 @@ import (
 	"github.com/8GROPHY/orca/internal/store"
 	"github.com/8GROPHY/orca/internal/urlx"
 )
-
-// Formats that can be selected.
-var Formats = []string{"txt", "jsonl", "json", "csv"}
-
-// DefaultFormats are written when none are selected.
-var DefaultFormats = []string{"txt", "jsonl"}
 
 // ErrExists is returned instead of replacing an earlier export.
 var ErrExists = errors.New("results directory already exists; use --force to replace it")
@@ -107,13 +102,11 @@ type hostSummary struct {
 
 // Write exports a run and returns its directory.
 func Write(ctx context.Context, s store.Store, job model.Job, o Options) (dir string, err error) {
+	if o.Formats, err = ParseFormats(o.Formats); err != nil {
+		return "", err
+	}
 	if len(o.Formats) == 0 {
 		o.Formats = DefaultFormats
-	}
-	for _, f := range o.Formats {
-		if !slices.Contains(Formats, f) {
-			return "", fmt.Errorf("unknown format %q (available: %s)", f, strings.Join(Formats, ", "))
-		}
 	}
 	if o.Layout != config.LayoutFlat && o.Layout != config.LayoutTree {
 		return "", fmt.Errorf("unknown layout %q", o.Layout)
@@ -165,6 +158,44 @@ func Write(ctx context.Context, s store.Store, job model.Job, o Options) (dir st
 	return final, nil
 }
 
+// markerName is a small file that every results directory has, whatever its
+// formats. It identifies the directory as ORCA's.
+const markerName = ".orca-run"
+
+type marker struct {
+	Run      string         `json:"run"`
+	State    model.JobState `json:"state"`
+	Complete bool           `json:"complete"`
+	Formats  []string       `json:"formats"`
+}
+
+// readMarker reads a results directory's marker. Results written before there
+// was one have the same fields in their manifest.
+func readMarker(dir string) (m marker, err error) {
+	data, err := os.ReadFile(filepath.Join(dir, markerName))
+	if errors.Is(err, fs.ErrNotExist) {
+		data, err = os.ReadFile(filepath.Join(dir, "manifest.json"))
+	}
+	if err != nil {
+		return m, err
+	}
+	return m, json.Unmarshal(data, &m)
+}
+
+// EarlierFormats returns the formats of the results that a run already has
+// below dir, or nil when there are none.
+func EarlierFormats(dir string, job model.Job) []string {
+	m, err := readMarker(filepath.Join(dir, job.Program, job.ID))
+	if err != nil || m.Run != job.ID {
+		return nil
+	}
+	formats, err := ParseFormats(m.Formats)
+	if err != nil {
+		return nil
+	}
+	return formats
+}
+
 // mayReplace allows replacing a directory only with force, or when it is an
 // incomplete export of the same run, as after resuming.
 func mayReplace(dir, run string, force bool) (bool, error) {
@@ -173,9 +204,8 @@ func mayReplace(dir, run string, force bool) (bool, error) {
 	} else if err != nil {
 		return false, err
 	}
-	var m manifest
-	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
-	if err != nil || json.Unmarshal(data, &m) != nil || m.Run != run {
+	m, err := readMarker(dir)
+	if err != nil || m.Run != run {
 		return false, fmt.Errorf("%s is not an export of %s; refusing to replace it", dir, run)
 	}
 	if force || !m.Complete {
@@ -320,17 +350,9 @@ func (w *writer) closeDomain() error {
 	return err
 }
 
+// finish writes the files that describe the run as a whole.
 func (w *writer) finish(ctx context.Context, s store.Store, job model.Job) error {
-	st, err := s.Stats(ctx, job.Seq)
-	if err != nil {
-		return err
-	}
-	complete := job.State == model.JobCompleted
-	if err := writeJSON(filepath.Join(w.root, "summary.json"), summary{Program: job.Program, Run: job.ID, State: job.State,
-		Complete: complete, Totals: st, Exported: w.total, Domains: w.domains}); err != nil {
-		return err
-	}
-	oos, err := create(filepath.Join(w.root, "out-of-scope.jsonl"))
+	oos, err := newList(w.root, "out-of-scope", w.o.Formats, []string{"url", "tool", "reason"})
 	if err != nil {
 		return err
 	}
@@ -338,7 +360,7 @@ func (w *writer) finish(ctx context.Context, s store.Store, job model.Job) error
 		if !w.o.IncludeSecrets {
 			r.URL = urlx.Redact(r.URL)
 		}
-		return oos.json(r)
+		return oos.add(r, r.URL, r.URL, func() []string { return []string{r.URL, r.Tool, r.Reason} })
 	})
 	if err := errors.Join(err, oos.close()); err != nil {
 		return err
@@ -347,20 +369,55 @@ func (w *writer) finish(ctx context.Context, s store.Store, job model.Job) error
 	if err != nil {
 		return err
 	}
-	hf, err := create(filepath.Join(w.root, "hosts.jsonl"))
+	hf, err := newList(w.root, "hosts", w.o.Formats, hostColumns)
 	if err != nil {
 		return err
 	}
 	var errs []error
+	if hf.txt != nil {
+		_, err := hf.txt.w.WriteString("# host\tstatus\turls\tdetail\n")
+		errs = append(errs, err)
+	}
 	for _, h := range hosts {
-		errs = append(errs, hf.json(h))
+		errs = append(errs, hf.add(h, h.Host, h.line(), h.cells))
 	}
 	if err := errors.Join(append(errs, hf.close())...); err != nil {
 		return err
 	}
+	st, err := s.Stats(ctx, job.Seq)
+	if err != nil {
+		return err
+	}
+	m, err := w.manifest(ctx, s, job)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(w.o.Formats, "txt") {
+		if err := w.summaryText(m, st); err != nil {
+			return err
+		}
+	}
+	if slices.Contains(w.o.Formats, "json") {
+		if err := writeJSON(filepath.Join(w.root, "summary.json"), summary{Program: job.Program, Run: job.ID, State: job.State,
+			Complete: m.Complete, Totals: st, Exported: w.total, Domains: w.domains}); err != nil {
+			return err
+		}
+		if m.Files, err = checksums(w.root); err != nil {
+			return err
+		}
+		if err := writeJSON(filepath.Join(w.root, "manifest.json"), m); err != nil {
+			return err
+		}
+	}
+	return writeJSON(filepath.Join(w.root, markerName), marker{Run: job.ID, State: job.State, Complete: m.Complete, Formats: w.o.Formats})
+}
+
+// manifest describes the run, without the list of files.
+func (w *writer) manifest(ctx context.Context, s store.Store, job model.Job) (manifest, error) {
+	complete := job.State == model.JobCompleted
 	m := manifest{Schema: 1, Program: job.Program, Run: job.ID, State: job.State, Complete: complete, ScopeRevision: job.ScopeRevision,
 		Normalization: urlx.NormalizationVersion, Profile: job.Profile, Settings: job.Settings, CreatedAt: stamp(job.CreatedAt),
-		StartedAt: stamp(job.StartedAt), FinishedAt: stamp(job.FinishedAt), Layout: w.o.Layout, Formats: sorted(w.o.Formats),
+		StartedAt: stamp(job.StartedAt), FinishedAt: stamp(job.FinishedAt), Layout: w.o.Layout, Formats: w.o.Formats,
 		Filter: w.o.Filter, Redacted: !w.o.IncludeSecrets, Tools: []manifestTool{}, Targets: []manifestTarget{}}
 	switch {
 	case job.State == model.JobRunning || job.State == model.JobPaused || job.State == model.JobPending:
@@ -370,7 +427,7 @@ func (w *writer) finish(ctx context.Context, s store.Store, job model.Job) error
 	}
 	tasks, err := s.Tasks(ctx, job.Seq)
 	if err != nil {
-		return err
+		return m, err
 	}
 	for _, t := range tasks { // ordered by tool
 		n := len(m.Tools)
@@ -382,7 +439,7 @@ func (w *writer) finish(ctx context.Context, s store.Store, job model.Job) error
 	}
 	targets, err := s.Targets(ctx, job.Seq)
 	if err != nil {
-		return err
+		return m, err
 	}
 	for _, t := range targets {
 		if !w.o.IncludeSecrets {
@@ -390,16 +447,39 @@ func (w *writer) finish(ctx context.Context, s store.Store, job model.Job) error
 		}
 		m.Targets = append(m.Targets, manifestTarget{t.Original, t.Kind, t.Accepted, t.Reason})
 	}
-	if m.Files, err = checksums(w.root); err != nil {
-		return err
-	}
-	return writeJSON(filepath.Join(w.root, "manifest.json"), m)
+	return m, nil
 }
 
-func sorted(ss []string) []string {
-	out := slices.Clone(ss)
-	slices.Sort(out)
-	return slices.Compact(out)
+// summaryText writes summary.txt: the state of the run, its totals, and the
+// targets that were skipped.
+func (w *writer) summaryText(m manifest, st model.JobStats) error {
+	f, err := create(filepath.Join(w.root, "summary.txt"))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(f.w, "Program       %s\nRun           %s\nState         %s\n", m.Program, m.Run, strings.ReplaceAll(string(m.State), "_", " "))
+	if m.Note != "" {
+		fmt.Fprintf(f.w, "Incomplete    %s\n", m.Note)
+	}
+	fmt.Fprintf(f.w, "Unique URLs   %d (%d endpoints on %d hosts)\n", st.UniqueURLs, st.Endpoints, st.Hosts)
+	for _, tool := range slices.Sorted(maps.Keys(st.URLsByTool)) {
+		fmt.Fprintf(f.w, "  %-11s %d\n", tool, st.URLsByTool[tool])
+	}
+	if w.total != st.UniqueURLs {
+		fmt.Fprintf(f.w, "Written here  %d URLs, because of a filter\n", w.total)
+	}
+	fmt.Fprintf(f.w, "Out of scope  %d URLs recorded, not crawled\n", st.OutOfScope)
+	skipped := 0
+	for _, t := range m.Targets {
+		if t.Accepted {
+			continue
+		}
+		if skipped++; skipped == 1 {
+			fmt.Fprint(f.w, "\nSkipped targets\n")
+		}
+		fmt.Fprintf(f.w, "  %q: %s\n", t.Original, t.Reason)
+	}
+	return f.close() // reports an earlier write error too
 }
 
 func checksums(root string) ([]manifestFile, error) {

@@ -7,10 +7,15 @@ import (
 )
 
 // Names used by the layout itself, and device names that Windows reserves.
-var reservedNames = map[string]bool{
-	"_all": true, "by-tool": true, "manifest.json": true, "summary.json": true, "out-of-scope.jsonl": true,
-	"con": true, "prn": true, "aux": true, "nul": true,
-}
+var reservedNames = func() map[string]bool {
+	names := map[string]bool{"_all": true, "by-tool": true, "con": true, "prn": true, "aux": true, "nul": true}
+	for _, name := range []string{"manifest", "summary", "hosts", "out-of-scope"} {
+		for _, f := range Formats {
+			names[name+"."+f] = true
+		}
+	}
+	return names
+}()
 
 // safeName maps a validated host to a directory name. Hosts that would clash,
 // contain unsafe characters or be too long get a hash of the original, so

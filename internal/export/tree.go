@@ -156,7 +156,7 @@ func (w *writer) emitTree(dir, name, kind string, refs []treeRef) error {
 			return err
 		}
 	}
-	if slices.Contains(w.o.Formats, "jsonl") || slices.Contains(w.o.Formats, "json") {
+	if slices.Contains(w.o.Formats, "json") {
 		f, err := create(filepath.Join(dir, "urls.tree.json"))
 		if err != nil {
 			return err

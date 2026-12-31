@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +75,7 @@ func TestTreeLayout(t *testing.T) {
 		"https://shop.example.co.uk/x urlfinder",
 		"https://bücher.example/ katana",
 	)
-	dir, err := Write(t.Context(), s, j, Options{Dir: t.TempDir(), Layout: "tree", ByTool: true})
+	dir, err := Write(t.Context(), s, j, Options{Dir: t.TempDir(), Layout: "tree", ByTool: true, Formats: Formats})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,7 @@ func TestTreeLayout(t *testing.T) {
 	}
 	for _, p := range []string{"example.com/_all", "example.com/example.com", "example.com/api.example.com", "example.org/api.example.org",
 		"example.co.uk/shop.example.co.uk", "xn--bcher-kva.example/xn--bcher-kva.example", "_all"} {
-		for _, f := range []string{"urls.txt", "urls.jsonl", "endpoints.jsonl", "javascript.txt", "parameterized.txt", "urls.tree.txt", "urls.tree.json"} {
+		for _, f := range []string{"urls.txt", "urls.jsonl", "endpoints.jsonl", "endpoints.json", "javascript.txt", "parameterized.txt", "urls.tree.txt", "urls.tree.json"} {
 			read(t, dir, p, f)
 		}
 	}
@@ -172,7 +173,7 @@ func TestRedaction(t *testing.T) {
 	if n := strings.Count(read(t, dir, "_all", "urls.jsonl"), "\n"); n != 3 {
 		t.Errorf("%d records", n)
 	}
-	dir, err = Write(t.Context(), s, j, Options{Dir: t.TempDir(), Layout: "flat", IncludeSecrets: true})
+	dir, err = Write(t.Context(), s, j, Options{Dir: t.TempDir(), Layout: "flat", IncludeSecrets: true, Formats: []string{"jsonl"}})
 	if err != nil || !strings.Contains(read(t, dir, "urls.jsonl"), "hunter2") {
 		t.Errorf("explicit secrets export: %v", err)
 	}
@@ -180,13 +181,19 @@ func TestRedaction(t *testing.T) {
 
 func TestOverwriteRules(t *testing.T) {
 	s, j := dataset(t, model.JobPaused, "https://example.com/")
-	o := Options{Dir: t.TempDir(), Layout: "flat"}
+	o := Options{Dir: t.TempDir(), Layout: "flat", Formats: []string{"json", "txt"}}
 	dir, err := Write(t.Context(), s, j, o)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if m := read(t, dir, "manifest.json"); !strings.Contains(m, `"complete": false`) || !strings.Contains(m, "orca jobs resume") {
 		t.Errorf("incomplete run not marked:\n%s", m)
+	}
+	if m := read(t, dir, "summary.txt"); !strings.Contains(m, "State         paused") || !strings.Contains(m, "orca jobs resume") {
+		t.Errorf("incomplete run not marked:\n%s", m)
+	}
+	if got := EarlierFormats(o.Dir, j); !slices.Equal(got, []string{"txt", "json"}) {
+		t.Errorf("earlier formats %q", got)
 	}
 	j.State = model.JobCompleted
 	if _, err := Write(t.Context(), s, j, o); err != nil {
@@ -199,16 +206,125 @@ func TestOverwriteRules(t *testing.T) {
 	if _, err := Write(t.Context(), s, j, o); err != nil {
 		t.Errorf("force: %v", err)
 	}
+	// Results from before the marker file are recognized by their manifest.
+	if err := os.Remove(filepath.Join(dir, markerName)); err != nil {
+		t.Fatal(err)
+	}
+	if got := EarlierFormats(o.Dir, j); !slices.Equal(got, []string{"txt", "json"}) {
+		t.Errorf("earlier formats from a manifest %q", got)
+	}
+	o.Formats = []string{"csv"}
+	if _, err := Write(t.Context(), s, j, o); err != nil {
+		t.Errorf("force with only a manifest: %v", err)
+	}
 	// Never replace something ORCA did not write, even with force.
-	if err := os.Remove(filepath.Join(dir, "manifest.json")); err != nil {
+	if err := os.Remove(filepath.Join(dir, markerName)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Write(t.Context(), s, j, o); err == nil {
 		t.Error("replaced a foreign directory")
 	}
+	if got := EarlierFormats(o.Dir, j); got != nil {
+		t.Errorf("formats of a foreign directory: %q", got)
+	}
 	left, _ := filepath.Glob(filepath.Join(o.Dir, "acme", ".orca-*"))
 	if len(left) != 0 {
 		t.Errorf("staging left behind: %v", left)
+	}
+}
+
+// Only the requested formats may appear, at every level and in both layouts.
+func TestOnlyRequestedFormats(t *testing.T) {
+	s, j := dataset(t, model.JobCompleted, "https://example.com/app.js katana,gospider", "https://api.example.com/v1?id=1&token=abc urlfinder")
+	level := map[string][]string{
+		"txt":   {"urls.txt", "urls.tree.txt", "javascript.txt", "parameterized.txt"},
+		"json":  {"urls.json", "urls.tree.json", "endpoints.json"},
+		"jsonl": {"urls.jsonl", "endpoints.jsonl"},
+		"csv":   {"urls.csv"},
+	}
+	run := map[string][]string{
+		"txt":   {"summary.txt", "hosts.txt", "out-of-scope.txt"},
+		"json":  {"manifest.json", "summary.json", "hosts.json", "out-of-scope.json"},
+		"jsonl": {"hosts.jsonl", "out-of-scope.jsonl"},
+		"csv":   {"hosts.csv", "out-of-scope.csv"},
+	}
+	for _, formats := range [][]string{nil, {"txt"}, {"json"}, {"jsonl"}, {"csv"}, {".JSON", "txt", "json"}, Formats} {
+		for _, layout := range []string{"tree", "flat"} {
+			dir, err := Write(t.Context(), s, j, Options{Dir: t.TempDir(), Layout: layout, ByTool: true, Formats: formats})
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected, err := ParseFormats(formats)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if formats == nil {
+				selected = []string{"txt"}
+			}
+			want := []string{markerName}
+			for _, f := range selected {
+				want = append(want, run[f]...)
+				dirs := []string{""}
+				if layout == "tree" {
+					dirs = []string{"_all/", "example.com/_all/", "example.com/example.com/", "example.com/api.example.com/"}
+				}
+				for _, d := range dirs {
+					for _, name := range level[f] {
+						want = append(want, d+name)
+					}
+				}
+				if f == "txt" && layout == "tree" {
+					want = append(want, "example.com/example.com/by-tool/katana.txt", "example.com/example.com/by-tool/gospider.txt",
+						"example.com/api.example.com/by-tool/urlfinder.txt")
+				}
+			}
+			var got []string
+			if err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				rel, err := filepath.Rel(dir, p)
+				got = append(got, filepath.ToSlash(rel))
+				if strings.HasSuffix(p, ".json") && !json.Valid([]byte(read(t, p))) {
+					t.Errorf("%s is not valid JSON", rel)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("%q in %s layout wrote\n%q, want\n%q", formats, layout, got, want)
+			}
+		}
+	}
+}
+
+func TestParseFormats(t *testing.T) {
+	if got, err := ParseFormats([]string{"csv", " .TXT", "csv"}); err != nil || !slices.Equal(got, []string{"txt", "csv"}) {
+		t.Errorf("%q %v", got, err)
+	}
+	for _, bad := range [][]string{{""}, {"txt", ""}, {"xml"}, {"txt json"}, {"."}} {
+		if got, err := ParseFormats(bad); err == nil {
+			t.Errorf("accepted %q as %q", bad, got)
+		}
+	}
+	s, j := dataset(t, model.JobCompleted, "https://example.com/")
+	o := Options{Dir: t.TempDir(), Layout: "flat", Formats: []string{"xml"}}
+	if _, err := Write(t.Context(), s, j, o); err == nil {
+		t.Error("wrote an unsupported format")
+	}
+}
+
+func TestHostsText(t *testing.T) {
+	for want, h := range map[string]Host{
+		"a.example\tcrawled\t3":                         {Host: "a.example", Status: HostCrawled, URLs: 3},
+		"b.example\tno_answer\t0\tconnection refused x": {Host: "b.example", Status: HostNoAnswer, Detail: "connection\trefused\nx"},
+	} {
+		if got := h.line(); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
 	}
 }
 

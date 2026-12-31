@@ -78,8 +78,9 @@ func Text(r io.Reader) io.Reader {
 
 // Read parses one target per line. It accepts plain hosts and URLs, comments
 // starting with '#', and JSON Lines with a "url", "host" or "input" field,
-// which covers ORCA's urls.jsonl and most reconnaissance tools. Lines that
-// are malformed become invalid targets instead of stopping the import.
+// which covers ORCA's urls.jsonl and most reconnaissance tools. Text after a
+// tab is ignored, which covers ORCA's hosts.txt. Lines that are malformed
+// become invalid targets instead of stopping the import.
 func Read(r io.Reader) ([]model.Target, error) {
 	var out []model.Target
 	br := bufio.NewReaderSize(Text(r), maxLine)
@@ -106,6 +107,7 @@ func Read(r io.Reader) ([]model.Target, error) {
 
 func parseLine(s string) model.Target {
 	if s[0] != '{' {
+		s, _, _ = strings.Cut(s, "\t")
 		return Parse(s)
 	}
 	var rec struct{ URL, Host, Input string }
