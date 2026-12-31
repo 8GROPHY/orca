@@ -21,6 +21,8 @@ New:
 
 Better:
 
+- **ORCA refuses requests that could change something on the target.** Only GET, HEAD and OPTIONS pass. Before, Katana could press the buttons of pages that use htmx, because it calls the addresses in `hx-post`, `hx-put` and `hx-patch`. The refused addresses are still in the results, and `orca audit` counts them. If an app needs POST to load its content, set `allow_write_methods: true` for the program in the configuration.
+- Addresses in htmx attributes are read when they are relative or complete, too.
 - A single-page app that answers every address with the same page no longer leads GoSpider into a loop that uses up the request budget. In a test with OWASP Juice Shop on a local machine, a crawl went from about 5,000 requests and 62 seconds to 230 requests and 3 seconds, although it opened the API too.
 - The content of pages is read in every run, so `orca results export --report` works for any new run. Pages have titles in the results.
 - A stack trace is one lead per page and no longer one per line.

@@ -52,7 +52,7 @@ Each crawler finds different URLs, prints them in its own format, and has its ow
 <td width="50%" valign="top">
 <img src="docs/assets/icons/scope.svg" width="48" height="48" alt=""><br>
 <b>Scope on every crawler request</b><br>
-Katana and GoSpider can only reach the network through ORCA's local proxy. It refuses anything out of scope, including redirects. Exclusions always win.
+Katana and GoSpider can only reach the network through ORCA's local proxy. It refuses anything out of scope, including redirects. Exclusions always win. It also refuses POST, PUT, PATCH and DELETE requests, which could change something on the target, unless you [allow them](docs/manual/scanning.md#requests-that-change-something) for a program.
 </td>
 <td width="50%" valign="top">
 <img src="docs/assets/icons/merge.svg" width="48" height="48" alt=""><br>
@@ -791,7 +791,7 @@ The full design is in [docs/SPEC.md](docs/SPEC.md).
 - The security report matches patterns. It misses leaks that no pattern describes, and some matches are harmless.
 - The crawlers are not sandboxed by the operating system. ORCA gives them its proxy as their only route, but a tool that ignored its settings could connect directly.
 - URLFinder's own archive queries are not limited by path rules, rate limits or headers. Its results are scope-checked.
-- Katana calls the addresses in the htmx attributes `hx-post`, `hx-put` and `hx-patch` with these methods. See [Pages that use htmx](docs/manual/scanning.md#pages-that-use-htmx).
+- With `--headless`, pages that load their content by POST, such as many GraphQL apps, stay incomplete unless you [allow such requests](docs/manual/scanning.md#requests-that-change-something). A link that changes something when it is opened is not recognized: exclude it.
 - On Windows, result files get the permissions of the folder they are in.
 - The full test with all three crawlers has only been run on Linux. The other tests also run on Windows and macOS.
 

@@ -134,11 +134,22 @@ The headers go to hosts in scope only. They never appear in the results or in th
 > [!CAUTION]
 > A crawler follows every link that it finds. With a login, a link can change or delete something. Use a test account, and exclude addresses that change something, such as `https://example.com/logout`.
 
-### Pages that use htmx
+### Requests that change something
 
-Some websites use [htmx](https://htmx.org/), where a button has an attribute such as `hx-post="/account/close"`. **Katana calls the addresses in `hx-post`, `hx-put` and `hx-patch` with these methods**, as if somebody had pressed the button. It leaves out `hx-delete`, and it does not submit normal forms. GoSpider sends GET requests only.
+ORCA lets only requests through that read: GET, HEAD and OPTIONS. It refuses POST, PUT, PATCH, DELETE and all others, because they can change data on the target. Crawlers do send them: on websites that use [htmx](https://htmx.org/), Katana calls the address of a button such as `<button hx-post="/account/close">`, as if somebody had pressed it. With `--headless`, the scripts of a page can send anything.
 
-If your target uses htmx, look at the page source for `hx-` before you scan. Exclude addresses that change something, or use `--tools gospider,urlfinder`.
+You lose no address: the refused ones are in the results, and `--probe` does not open them. The summary counts the refused requests under `Not sent`, and `orca audit` lists them as `write_method`. The number can be higher than that of the addresses, because crawlers try again.
+
+Some web apps load their content with POST, for example with GraphQL. With `--headless`, they stay partly empty. If the rules of the program permit it, and nothing important can be changed, allow such requests for that program in the [configuration](configuration.md#programs):
+
+```yaml
+programs:
+  acme:
+    allow_write_methods: true
+```
+
+> [!WARNING]
+> With this setting, a crawler can press buttons that delete or send something. Use it only on a test system or with a test account.
 
 ## Find more
 

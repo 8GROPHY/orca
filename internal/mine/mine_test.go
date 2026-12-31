@@ -134,7 +134,7 @@ func TestHTML(t *testing.T) {
  account &amp; more </title>
 <form action="/account/save" method=post><input name=email><input name="csrf[token]"><select name=role></select></form>
 <form><input name=q></form><form action="mailto:a@b.test"><input name=z></form>
-<button hx-delete="/account/keys/7" data-endpoint="/api/widgets">x</button>
+<button hx-delete="/account/keys/7" data-endpoint="/api/widgets">x</button><b hx-post="keys/new" hx-get="{{ url }}"><i data-hx-put="https://api.app.test/v1/plan"></i></b>
 <script type="application/json">{"u":"/not/code"}</script>
 <script>
   fetch("/api/inline")
@@ -143,7 +143,7 @@ func TestHTML(t *testing.T) {
 	if r.Title != "My account & more" {
 		t.Errorf("title %q", r.Title)
 	}
-	want := []string{"POST /account/save ?csrf[token]&email&role", "GET /account/ ?q", "DELETE /account/keys/7", "/api/widgets", "GET /api/inline", "GET /account/rows.php ?page"}
+	want := []string{"POST /account/save ?csrf[token]&email&role", "GET /account/ ?q", "DELETE /account/keys/7", "/api/widgets", "POST /account/keys/new", "PUT https://api.app.test/v1/plan", "GET /api/inline", "GET /account/rows.php ?page"}
 	if got := lines(r); !slices.Equal(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}

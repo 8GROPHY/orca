@@ -56,6 +56,7 @@ The first one checks the installation. The second one shows what each tool did a
 | Problem | Solution |
 |---|---|
 | Few URLs on a modern web app | Add `--probe`. If that is not enough, try `--headless` |
+| Few URLs with `--headless`, and `Not sent` in the summary | The app loads its content with POST. See [Requests that change something](scanning.md#requests-that-change-something) |
 | Pages behind the login are missing | [Send a session cookie](scanning.md#headers-and-logins) |
 | Strange addresses such as `/a.number/t.do` | Crawlers guess addresses from the text of scripts. Look at `orca results top`, or use `--status 200` |
 | Values are `REDACTED` | ORCA hides secrets. `--include-secrets` shows them |
@@ -76,7 +77,7 @@ The first one checks the installation. The second one shows what each tool did a
 
 ## Questions
 
-**Does ORCA attack the target?** No. It opens pages, like a browser that follows links. It does not send exploits, guess passwords or submit forms. There is one exception to opening pages only: [Katana also calls htmx buttons](scanning.md#pages-that-use-htmx).
+**Does ORCA attack the target?** No. It opens pages, like a browser that follows links. It does not send exploits, guess passwords or submit forms, and it [refuses requests that could change something](scanning.md#requests-that-change-something), such as POST, unless you allow them.
 
 **Can a scan do harm?** Opening an address can trigger something, above all when you are logged in, and many requests can slow down a weak server. Exclude dangerous addresses and use a low rate.
 

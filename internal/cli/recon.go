@@ -19,6 +19,7 @@ import (
 	"github.com/8GROPHY/orca/internal/engine"
 	"github.com/8GROPHY/orca/internal/export"
 	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/proxy"
 	"github.com/8GROPHY/orca/internal/report"
 	"github.com/8GROPHY/orca/internal/scope"
 	"github.com/8GROPHY/orca/internal/store"
@@ -702,6 +703,9 @@ func (a *app) printReport(r runReport) {
 		blocked += n
 	}
 	fmt.Fprintf(w, "  Requests      %d sent, %d blocked\n", st.Requests, blocked)
+	if n := st.Blocked[proxy.BlockWrite]; n > 0 {
+		fmt.Fprintf(w, "  Not sent      %d of the blocked requests could change data, such as POST. Their addresses are in the results\n", n)
+	}
 	if st.Warnings > 0 {
 		fmt.Fprintf(w, "  Warnings      %d tasks had problems with a source, so results may be missing\n", st.Warnings)
 	}

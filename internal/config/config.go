@@ -69,6 +69,9 @@ type Program struct {
 	MaxRequestsPerHost int               `yaml:"max_requests_per_host"`
 	Concurrency        int               `yaml:"concurrency"`
 	Headers            map[string]string `yaml:"headers"`
+	// AllowWriteMethods lets the crawlers send requests other than GET, HEAD
+	// and OPTIONS. Without it, ORCA refuses them.
+	AllowWriteMethods bool `yaml:"allow_write_methods"`
 }
 
 // Tool locates an external tool.

@@ -127,6 +127,7 @@ programs:
 | `max_requests_per_host` | Highest number of requests to each host in a run |
 | `concurrency` | Highest number of requests at the same time per crawler |
 | `headers` | Headers for every request to a host in scope. They replace what the crawler would send, also `User-Agent` and `Cookie` |
+| `allow_write_methods` | `true` lets the crawlers send POST, PUT, PATCH, DELETE and other requests that can [change something](scanning.md#requests-that-change-something). Without it, ORCA refuses them |
 
 No profile and no option can go above these limits.
 

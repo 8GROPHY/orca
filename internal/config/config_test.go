@@ -70,6 +70,16 @@ func TestExampleFileIsValid(t *testing.T) {
 	}
 }
 
+func TestWritesNeedASetting(t *testing.T) {
+	c, err := Load(write(t, "programs:\n  lab: {allow_write_methods: true}\n  acme: {rate_per_host: 1}\n"), none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Programs["lab"].AllowWriteMethods || c.Programs["acme"].AllowWriteMethods || c.Programs["unknown"].AllowWriteMethods {
+		t.Errorf("%+v", c.Programs)
+	}
+}
+
 func TestProgramCeilingsOnlyLower(t *testing.T) {
 	p := Default().Profiles["standard"].Capped(Program{RatePerHost: 2, RateTotal: 1e6})
 	if p.RatePerHost != 2 || p.RateTotal != 50 {

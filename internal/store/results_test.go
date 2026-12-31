@@ -78,6 +78,11 @@ func TestUnopenedURLs(t *testing.T) {
 	m := disc(t, "https://example.com/app.js.map", "orca", "", 1)
 	m.Source = "ref"
 	b.Discoveries = append(b.Discoveries, m)
+	for raw, source := range map[string]string{"https://example.com/refused-post": model.SourceWrite, "https://example.com/both": model.SourceWrite} {
+		m := disc(t, raw, "katana", "", 1)
+		m.Source = source
+		b.Discoveries = append(b.Discoveries, m)
+	}
 	b.Contents = []model.Content{{URL: b.Observations[0].URL, Method: "GET", Status: 200, Routes: []model.Route{
 		{Method: "POST", Target: "https://example.com/write-only", Host: "example.com", Source: "javascript"},
 		{Method: "POST", Target: "https://example.com/both", Host: "example.com", Source: "javascript"},

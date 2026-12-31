@@ -97,7 +97,7 @@ func (c *collector) html(body string) (title string) {
 				if !ok {
 					v, ok = attr["data-"+key]
 				}
-				if ok && strings.HasPrefix(v, "/") && plausible(v) {
+				if ok && (absolute.MatchString(v) || plausible(v) || plausible("/"+v)) {
 					c.address(model.Route{Method: m, Source: FromForm, Line: at}, "", v)
 				}
 			}

@@ -143,6 +143,7 @@ Katana and GoSpider reach the network only through a proxy that ORCA starts for 
 | `out_of_scope` | No rule includes the address, or a rule excludes it |
 | `reserved_address` | The host leads to a private or reserved address that no rule names |
 | `host_budget` | The host has received as many requests as the run allows |
+| `write_method` | The request could [change something](scanning.md#requests-that-change-something), such as POST. The address is in the results |
 | `loop` | The path repeats itself, as in `/a/b/a/b/a/b/a/b` |
 | `websocket` | The crawler tried to open a WebSocket, which ORCA does not support |
 | `malformed` | The address is not a valid web address |

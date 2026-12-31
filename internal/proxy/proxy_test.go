@@ -243,6 +243,49 @@ func TestLoopsAreBlocked(t *testing.T) {
 	}
 }
 
+// Crawlers press the buttons of some pages. ORCA must not pass that on unless
+// the program allows it.
+func TestWritesAreRefused(t *testing.T) {
+	all := []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "PROPFIND", "post"}
+	for _, secure := range []bool{false, true} {
+		for allow, want := range map[bool][]string{false: all[:3], true: all} {
+			rec, c, base := setup(t, secure, GateConfig{AllowWrites: allow}, "in.test", "127.0.0.1")
+			for _, m := range all {
+				req, err := http.NewRequest(m, base+"/"+m, strings.NewReader("a=1"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, err := c.Do(req)
+				if err == nil {
+					resp.Body.Close()
+				}
+				if passed := err == nil && resp.StatusCode == http.StatusOK; passed != slices.Contains(want, m) {
+					t.Errorf("%s, writes allowed %v: %v %v", m, allow, resp, err)
+				}
+			}
+			rec.lock(t)
+			if len(rec.hits) != len(want) || len(rec.observed) != len(want) {
+				t.Errorf("writes allowed %v: %d requests reached the server, want %d: %q", allow, len(rec.hits), len(want), rec.hits)
+			}
+			for _, m := range all {
+				if got := slices.Contains(rec.blocked, BlockWrite+" "+base+"/"+m); got == slices.Contains(want, m) {
+					t.Errorf("%s, writes allowed %v: blocked %v", m, allow, got)
+				}
+			}
+		}
+	}
+	// The scope comes first, so that such an address is recorded as out of scope.
+	rec, c, base := setup(t, false, GateConfig{}, "in.test", "127.0.0.1")
+	out := strings.Replace(base, "in.test", "out.test", 1) + "/x"
+	if resp, err := c.Post(out, "text/plain", nil); err == nil {
+		resp.Body.Close()
+	}
+	rec.lock(t)
+	if !slices.Equal(rec.blocked, []string{BlockScope + " " + out}) || len(rec.hits) != 0 {
+		t.Errorf("blocked %q, requests %q", rec.blocked, rec.hits)
+	}
+}
+
 func TestProbeTellsMissingHostsFromSilentOnes(t *testing.T) {
 	r, err := scope.ParseRule("in.test", false)
 	if err != nil {
