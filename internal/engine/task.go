@@ -71,6 +71,8 @@ func (x *execution) runTask(ctx context.Context, t model.Task) error {
 		return err
 	}
 	if x.Progress != nil {
+		x.progressMu.Lock()
+		defer x.progressMu.Unlock()
 		x.Progress(t)
 	}
 	return nil

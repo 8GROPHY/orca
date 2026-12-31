@@ -31,6 +31,8 @@ type execution struct {
 	tools    []adapter.Adapter
 	content  bool // read responses for the report
 
+	progressMu sync.Mutex
+
 	probeMu sync.Mutex
 	probes  map[string]*probe
 }

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -328,6 +329,30 @@ func TestToolsWorkOnDifferentHosts(t *testing.T) {
 	}
 	if want := []string{"katana a.example.test", "katana b.example.test", "gospider a.example.test", "gospider b.example.test"}; !slices.Equal(got, want) {
 		t.Errorf("order %q, want %q", got, want)
+	}
+}
+
+// Progress writes lines to the terminal, so two tasks that end together must
+// not call it at the same time.
+func TestProgressIsCalledOneAtATime(t *testing.T) {
+	f := newFixture(t)
+	f.runner.fn = func(_ context.Context, _ string, s adapter.Spec, _ int, emit func(string) error) (adapter.Result, error) {
+		return adapter.Result{}, emit(s.Seed)
+	}
+	var busy sync.Mutex
+	var calls atomic.Int32
+	f.engine.Progress = func(model.Task) {
+		calls.Add(1)
+		if !busy.TryLock() {
+			t.Error("called again before the last call returned")
+			return
+		}
+		time.Sleep(200 * time.Millisecond) // long enough for the other worker to finish a task
+		busy.Unlock()
+	}
+	j := f.mustCreate([]string{"katana", "gospider"}, f.base+"/a", f.base+"/b")
+	if st := f.run(t.Context(), j.ID); st != model.JobCompleted || calls.Load() != 4 {
+		t.Errorf("state %s after %d calls", st, calls.Load())
 	}
 }
 

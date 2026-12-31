@@ -70,7 +70,7 @@ type Engine struct {
 	// ReadContent looks for leaks in the responses that the crawlers receive,
 	// also in a run that was created without it.
 	ReadContent bool
-	// Progress, when set, is called after every task.
+	// Progress, when set, is called after every task, one call at a time.
 	Progress func(model.Task)
 
 	leaseTTL    time.Duration // 0 means defaultLeaseTTL
