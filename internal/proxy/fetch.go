@@ -21,7 +21,7 @@ func (g *Gate) Fetch(ctx context.Context, rawURL string, hooks Hooks) error {
 	if err != nil {
 		return err
 	}
-	if g.wasOpened(u) {
+	if g.Opened(u) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)

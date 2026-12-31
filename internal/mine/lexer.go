@@ -71,6 +71,11 @@ func (l *lexer) add(k kind, start, end int) {
 	l.toks = append(l.toks, token{k, int32(start), int32(end)})
 }
 
+// isName reports whether s is one name.
+func isName(s string) bool {
+	return s != "" && strings.IndexFunc(s, func(r rune) bool { return r > 127 || !identByte(byte(r)) }) < 0
+}
+
 func identByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '$' || c >= utf8.RuneSelf
 }
@@ -339,11 +344,17 @@ func unescape(b *strings.Builder, s string) int {
 // wrappers are functions that only convert their argument.
 var wrappers = map[string]bool{"encodeURIComponent": true, "encodeURI": true, "String": true, "escape": true, "Number": true, "parseInt": true, "toString": true, "concat": true, "trim": true}
 
+// this marks the name of a field of the object that the code belongs to.
+const this = "this."
+
 // nameOf returns the best name for the value of an expression: the last name in
 // it that is not a function which converts it.
 func nameOf(expr string) string {
 	if len(expr) > 300 {
 		return ""
+	}
+	if field, ok := strings.CutPrefix(expr, this); ok && isName(field) {
+		return expr
 	}
 	name, start := "", -1
 	for i := 0; i <= len(expr); i++ {

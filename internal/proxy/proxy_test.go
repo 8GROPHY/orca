@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -217,6 +218,28 @@ func TestBudgetAndRate(t *testing.T) {
 	// Burst of 4, then 4 more at 20 per second.
 	if d := time.Since(start); d < 180*time.Millisecond {
 		t.Errorf("8 requests took %v, rate limit not applied", d)
+	}
+}
+
+// Paths that a crawler makes up in a loop cost neither a request nor budget.
+func TestLoopsAreBlocked(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/image/image/image/image": true, "/a/image/image/image/image/x.js": true, "/a/b/a/b/a/b/a/b": true, "/a/b/c/a/b/c/a/b/c/a/b/c": true,
+		"/image/image/image": false, "/a/b/a/b/a/b": false, "/1/1/1/1/1": false, "/////": false, "/": false, "/a/b/c/d/a/b/c/d/a/b/c/d/a/b/c/d": false, "/2026/12/12/12/12": false,
+	} {
+		if got := repeats(path); got != want {
+			t.Errorf("%s: %v", path, got)
+		}
+	}
+	rec, c, base := setup(t, false, GateConfig{MaxRequestsPerHost: 1}, "in.test", "127.0.0.1")
+	for _, path := range []string{"/a/a/a/a/a", "/a/a"} {
+		if resp, err := c.Get(base + path); err == nil {
+			resp.Body.Close()
+		}
+	}
+	rec.lock(t)
+	if len(rec.hits) != 1 || !strings.HasSuffix(strings.TrimSpace(rec.hits[0]), "/a/a") || !slices.Equal(rec.blocked, []string{BlockLoop + " " + base + "/a/a/a/a/a"}) {
+		t.Errorf("requests %q, blocked %q", rec.hits, rec.blocked)
 	}
 }
 

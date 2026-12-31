@@ -94,7 +94,7 @@ func (e *Engine) Run(ctx context.Context, job model.Job) (model.JobState, error)
 	hb.Go(func() { e.heartbeat(runCtx, stop, job.Seq, owner, ttl) })
 
 	x := &execution{Engine: e, job: job, profile: profile, gate: gate, policies: policies, tools: tools, probes: map[string]*probe{},
-		pages: pages{title: map[string]string{}, ranBy: map[string]urlx.URL{}}}
+		pages: newPages()}
 	loopErr := x.loop(runCtx)
 	cause := context.Cause(runCtx)
 	stop(nil)
@@ -230,9 +230,10 @@ func (x *execution) loop(ctx context.Context) error {
 
 // expand schedules what the finished wave discovered: first new in-scope
 // hosts, then links to known hosts that no crawl of those hosts has opened,
-// then source maps, and last the endpoints that nothing has opened.
+// then source maps, and last the endpoints that nothing has opened and the
+// addresses that code only partly shows.
 func (x *execution) expand(ctx context.Context) (bool, error) {
-	for _, next := range []func(context.Context) (bool, error){x.expandHosts, x.followLinks, x.openSourceMaps, x.probeEndpoints} {
+	for _, next := range []func(context.Context) (bool, error){x.expandHosts, x.followLinks, x.openSourceMaps, x.probeEndpoints, x.tryGuesses} {
 		if more, err := next(ctx); more || err != nil {
 			return more, err
 		}

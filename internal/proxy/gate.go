@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"golang.org/x/time/rate"
 
@@ -31,6 +32,7 @@ const (
 	BlockBudget    = "host_budget"
 	BlockWebSocket = "websocket"
 	BlockMalformed = "malformed"
+	BlockLoop      = "loop"
 )
 
 // BlockedError reports a refused request.
@@ -216,6 +218,11 @@ type Hooks struct {
 	// Content, when not nil, receives a copy of every body that a tool reads
 	// through the proxy, once the tool has it. It causes no extra request.
 	Content func(Content)
+	// Repeated, when not nil, says whether a tool has already read the content of
+	// an HTML page under enough other addresses. The tool then gets the page
+	// without its body. Many apps answer every address with the same page, and
+	// a crawler that follows its relative links never ends.
+	Repeated func(Content) bool
 	// OnlyNew, when not nil, answers requests for pages the run has already
 	// opened with an empty 204, except for the listed URLs. Such answers do not
 	// come from the target and are never observed or counted.
@@ -232,7 +239,8 @@ type Content struct {
 	Truncated bool // Body stops before the end
 }
 
-func (g *Gate) wasOpened(u urlx.URL) bool {
+// Opened reports whether the run has opened a page.
+func (g *Gate) Opened(u urlx.URL) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	_, ok := g.opened[maphash.String(g.seed, u.Normalized)]
@@ -271,8 +279,11 @@ func (g *Gate) Do(req *http.Request, rawURL string, hooks Hooks) (*http.Response
 	if req.Header.Get("Upgrade") != "" {
 		return block(BlockWebSocket, "protocol upgrades are not supported")
 	}
-	if hooks.OnlyNew != nil && !hooks.OnlyNew[u.Normalized] && g.wasOpened(u) {
+	if hooks.OnlyNew != nil && !hooks.OnlyNew[u.Normalized] && g.Opened(u) {
 		return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}, nil
+	}
+	if repeats(u.Path) {
+		return block(BlockLoop, "the path repeats itself")
 	}
 	limiter, ok := g.reserve(u.Host)
 	if !ok {
@@ -319,6 +330,23 @@ func (g *Gate) Do(req *http.Request, rawURL string, hooks Hooks) (*http.Response
 		}
 	}
 	return resp, nil
+}
+
+// repeats reports whether a path contains the same one to three segments four
+// times in a row, as the paths do that a crawler makes up in a loop.
+func repeats(path string) bool {
+	segs := strings.Split(path, "/")
+	for size := 1; size <= 3; size++ {
+		same := 0 // segments that equal the one a period before
+		for i := size; i < len(segs); i++ {
+			if segs[i] != segs[i-size] || !strings.ContainsFunc(segs[i], unicode.IsLetter) {
+				same = 0
+			} else if same++; same == 3*size {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func redirectTarget(base *url.URL, location string) (urlx.URL, bool) {

@@ -54,6 +54,13 @@ func TestScript(t *testing.T) {
 		{"unknown start", `fetch(cfg.apiBase+"/v2/invoices");fetch(` + "`${API_HOST}/v2/refunds`" + `)`, []string{"GET {apiBase}/v2/invoices", "GET {API_HOST}/v2/refunds"}},
 		{"constant", `const API_URL="https://api.app.test/v3";fetch(API_URL+"/me");fetch(` + "`${API_URL}/teams`" + `)`, []string{"https://api.app.test/v3", "GET https://api.app.test/v3/me", "GET https://api.app.test/v3/teams"}},
 		{"not a constant", `x.root="/aa/one";x.root="/bb/two";fetch(root+"/me/x")`, []string{"/aa/one", "/bb/two", "GET {root}/me/x"}},
+		{"constant with a slash", `const API="/api/v1/";fetch(API+"users");fetch(` + "`${API}teams/${id}`" + `)`, []string{"/api/v1/", "GET /api/v1/users", "GET /api/v1/teams/{id}"}},
+		{"the site itself", `env={apiUrl:".",cdnHost:""};fetch(env.apiUrl+"/v1/me");x=cdnHost+"/img/a"`, []string{"GET /v1/me", "/img/a"}},
+		{"fields", "class A{http=i(H);server=e.server;host=this.server+`/api/Users`;all(){return this.http.get(this.host+`/`)}one(t){return this.http.put(`${this.host}/${t}`)}}" +
+			"class B{host=this.server+`/api/Cards`;del(t){return this.http.delete(this.host+`/`+t)}}class C{get(){return this.http.get(this.host+`/list/all`)}}",
+			[]string{"{server}/api/Users", "GET {server}/api/Users/", "PUT {server}/api/Users/{param}", "{server}/api/Cards", "DELETE {server}/api/Cards/{param}", "GET {host}/list/all"}},
+		{"typed fields", "const env={apiUrl:'https://api.app.test/v1'};class A{private readonly url: string = `${env.apiUrl}/teams`;constructor(){this.base=env.apiUrl;}\nall(){return http.get(this.url+'/all')}me(){return http.get(this.base+'/me')}}",
+			[]string{"https://api.app.test/v1", "https://api.app.test/v1/teams", "GET https://api.app.test/v1/teams/all", "GET https://api.app.test/v1/me"}},
 		{"absolute", `var a="https://other.test/hook?id=1&x=2",b="wss://live.app.test/socket"`, []string{"https://other.test/hook ?id&x", "wss://live.app.test/socket"}},
 		{"without a scheme", `var a="//cdn.app.test/x.js",b="//comment"`, []string{"https://cdn.app.test/x.js"}},
 		{"client routes", `[{path:"/admin/users/:userId(\\d+)",component:A},{path:"/blog/[slug]"}]`, []string{"/admin/users/{userId}", "/blog/{slug}"}},

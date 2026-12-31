@@ -24,12 +24,20 @@ const maxSourceMaps = 300
 // leaves a host alone.
 const maxSilence = 5
 
-// open requests pages of one host through the gate. Their content is read like
-// that of the pages that a crawler opens.
-func (x *execution) open(ctx context.Context, urls []string, s *sink) (res adapter.Result, err error) {
+// open requests pages of one host through the gate, for one of ORCA's own
+// tasks.
+func (x *execution) open(ctx context.Context, t model.Task, s *sink) (res adapter.Result, err error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(x.profile.Timeout))
 	defer cancel()
+	// The content is read like that of the pages that a crawler opens.
 	hooks := s.hooks()
+	fetch := func(ctx context.Context, u string) error { return x.gate.Fetch(ctx, u, hooks) }
+	if t.Purpose == model.PurposeGuess {
+		if fetch, err = x.guesser(ctx, s); err != nil {
+			return res, err
+		}
+	}
+	urls := t.URLs
 	queue := make(chan string)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -37,7 +45,7 @@ func (x *execution) open(ctx context.Context, urls []string, s *sink) (res adapt
 	for range min(x.profile.Concurrency, max(1, int(x.profile.RatePerHost)), len(urls)) {
 		wg.Go(func() {
 			for u := range queue {
-				err := x.gate.Fetch(ctx, u, hooks)
+				err := fetch(ctx, u)
 				var blocked *proxy.BlockedError
 				mu.Lock()
 				res.Lines++
@@ -110,19 +118,26 @@ func (x *execution) probeEndpoints(ctx context.Context) (bool, error) {
 	return x.addOwnTasks(ctx, urls, model.PurposeProbe, x.profile.ProbeURLs)
 }
 
-// changes are words in a path that suggest that opening it does something.
-var changes = regexp.MustCompile(`(?i)(^|[/._-])(log-?out|sign-?out|log-?off|delete|remove|destroy|unsubscribe|disable|deactivate|cancel|revoke|reset|purge|flush|shutdown|restart|reboot|uninstall|drop|terminate|kill|confirm|approve|reject|activate|verify)([/._?-]|$)`)
+// change is a word in a path that suggests that opening it does something.
+var change = regexp.MustCompile(`(?i)(^|[/._-])(log-?out|sign-?out|log-?off|delete|remove|destroy|unsubscribe|disable|enable|deactivate|activate|` +
+	`cancel|revoke|reset|purge|flush|clear|erase|wipe|shutdown|restart|reboot|start|stop|install|uninstall|drop|terminate|kill|confirm|approve|` +
+	`reject|accept|decline|verify|save|add|create|update|submit|send|resend|pay|refund|transfer|publish|lock|unlock|block|unblock|ban|execute|trigger)([/._?-]|$)`)
+
+// camel is where a new word starts in a name such as deleteUser.
+var camel = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+
+func changes(s string) bool { return change.MatchString(camel.ReplaceAllString(s, "$1-$2")) }
 
 // harmless reports whether a URL that nobody linked to may be opened. It
 // leaves out static files, paths and parameters that suggest a change, and
 // links with a credential, which often work only once.
 func harmless(u urlx.URL) bool {
-	if u.Scheme != "http" && u.Scheme != "https" || staticExtensions[u.Extension()] || changes.MatchString(u.Path) || urlx.Redact(u.Normalized) != u.Normalized {
+	if u.Scheme != "http" && u.Scheme != "https" || staticExtensions[u.Extension()] || changes(u.Path) || urlx.Redact(u.Normalized) != u.Normalized {
 		return false
 	}
 	for pair := range strings.SplitSeq(u.Query, "&") {
 		name, value, _ := strings.Cut(pair, "=")
-		if changes.MatchString(name) || changes.MatchString(value) {
+		if changes(name) || changes(value) {
 			return false
 		}
 	}

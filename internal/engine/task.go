@@ -100,7 +100,7 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res ada
 		return res, err
 	}
 	if t.Tool == adapter.Builtin {
-		return x.open(ctx, t.URLs, s)
+		return x.open(ctx, t, s)
 	}
 	a, err := adapter.Get(t.Tool)
 	if err != nil {
@@ -234,6 +234,7 @@ type sink struct {
 	observed                    int64
 	blocked                     map[string]int
 	budgetHit                   bool
+	copies                      map[string]map[string]bool // addresses by the content of their page, see repeated
 }
 
 func (s *sink) finding(f adapter.Finding) error {
@@ -268,7 +269,7 @@ func (s *sink) add(u urlx.URL, source, parent string) error {
 
 func (s *sink) hooks() proxy.Hooks {
 	return proxy.Hooks{
-		OnlyNew: s.onlyNew, Content: s.content, Named: s.named,
+		OnlyNew: s.onlyNew, Content: s.content, Named: s.named, Repeated: s.repeated,
 		Request: func() { s.mu.Lock(); s.requests++; s.mu.Unlock() },
 		Observe: func(o model.Observation) {
 			s.mu.Lock()
@@ -330,7 +331,7 @@ func (s *sink) verdict(tool string, res adapter.Result) error {
 	if warnings := slices.Concat(s.warnings, res.Warnings); res.Findings == 0 && s.answered == 0 && len(warnings) > 0 {
 		return fmt.Errorf("no archive answered: %s", strings.Join(warnings, ", "))
 	}
-	if adapter.IsActive(tool) && s.observed == 0 && !s.budgetHit {
+	if adapter.IsActive(tool) && s.observed == 0 && !s.budgetHit && (tool != adapter.Builtin || res.Findings == 0) {
 		return errNoAnswer
 	}
 	return nil

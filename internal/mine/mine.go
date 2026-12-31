@@ -50,6 +50,11 @@ type Result struct {
 	Scripts []string
 	// Files are the original sources that a source map holds.
 	Files []File
+	// Bases are the names that scripts give to the start of addresses, such as
+	// API_URL, with their values: an address, or nothing for the site itself.
+	// Other scripts of the site may use a name without saying what it is. A
+	// name with several values has the value Ambiguous.
+	Bases map[string]string
 }
 
 // File is an original source file inside a source map.
@@ -91,7 +96,7 @@ func Read(p Page) Result {
 	case strings.Contains(kind, "yaml") || p.URL.Extension() == "yaml" || p.URL.Extension() == "yml":
 		c.describe([]byte(p.Body), true)
 	}
-	r.Routes = c.result()
+	r.Routes, r.Bases = c.result(), c.bases
 	return r
 }
 
@@ -165,6 +170,7 @@ type collector struct {
 
 	order  []string
 	routes map[string]*model.Route
+	bases  map[string]string
 }
 
 const maxParams = 50
@@ -218,7 +224,7 @@ func (c *collector) address(r model.Route, base, value string) {
 	path, query, _ := strings.Cut(value, "?")
 	for pair := range strings.SplitSeq(query, "&") {
 		name, _, _ := strings.Cut(pair, "=")
-		if name = strings.Trim(name, mark); name != "" && paramName.MatchString(name) {
+		if name = strings.TrimPrefix(strings.Trim(name, mark), this); name != "" && paramName.MatchString(name) {
 			r.Params = append(r.Params, name)
 		}
 	}
@@ -299,7 +305,7 @@ func placeholders(path string) (string, bool) {
 
 // placeholderName leaves out the one-letter names that minifiers give.
 func placeholderName(s string) string {
-	s = badName.ReplaceAllString(s, "")
+	s = badName.ReplaceAllString(strings.TrimPrefix(s, this), "")
 	if len(s) < 2 || len(s) > 40 {
 		return "param"
 	}

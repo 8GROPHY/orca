@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"github.com/8GROPHY/orca/internal/adapter"
 	"github.com/8GROPHY/orca/internal/config"
 	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/proxy"
 	"github.com/8GROPHY/orca/internal/store"
 	"github.com/8GROPHY/orca/internal/target"
 	"github.com/8GROPHY/orca/internal/urlx"
@@ -178,10 +181,114 @@ func TestProbeOfASilentHost(t *testing.T) {
 	}
 }
 
+// Code that builds addresses from a name gives results only where the site
+// answers differently from an address that cannot exist.
+func TestGuess(t *testing.T) {
+	f := newFixture(t)
+	f.pages = map[string]string{
+		"/app.js":           `fetch(API_URL + "/users"); fetch(API_URL + "/ghost"); axios.post(API_URL + "/orders"); fetch(API_URL + "/deleteAll"); fetch(OTHER + "/status.json")`,
+		"/config.js":        `const API_URL = "/backend/v1";`,
+		"/backend/v1/users": `[{"id": 1}]`, "/backend/v1/orders": "[]", "/backend/v1/deleteAll": "done", "/status.json": `{"up": true}`,
+	}
+	f.runner.fn = quiet
+	for _, probe := range []int{0, 10} {
+		clear(f.hits)
+		j := f.createWith(func(p *config.Profile) { p.ProbeURLs = probe }, f.base+"/app.js", f.base+"/config.js")
+		if st := f.run(t.Context(), j.ID); st != model.JobCompleted {
+			t.Fatalf("state %s", st)
+		}
+		want := []string{"/backend/v1"} // named by the script itself
+		hits := map[string]int{"/app.js": 1, "/config.js": 1}
+		if probe > 0 {
+			want = append(want, "/backend/v1/users", "/status.json")
+			maps.Copy(hits, map[string]int{"/backend/v1": 1, "/backend/v1/users": 1, "/backend/v1/ghost": 1, "/status.json": 1})
+		}
+		if got := f.tools(j.ID, adapter.Builtin); !slices.Equal(got, want) {
+			t.Errorf("probe %d: found %q, want %q", probe, got, want)
+		}
+		// Each of the two folders is also asked once for what does not exist.
+		unknown := 0
+		for p, n := range f.hits {
+			if hits[p] != n {
+				unknown += n
+			}
+		}
+		if unknown != len(want)-1 {
+			t.Errorf("probe %d: requests %v", probe, f.hits)
+		}
+	}
+}
+
+func TestBasesOfASite(t *testing.T) {
+	p := newPages()
+	parse := func(s string) urlx.URL {
+		u, err := urlx.Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	page, script, other := parse("https://a.test/x"), parse("https://cdn.test/app.js"), parse("https://b.test/app.js")
+	p.runs(page, []string{script.Normalized})
+	p.learn(script, map[string]string{"API": "/api", "HOST": "", "MIXED": "/one"})
+	p.learn(page, map[string]string{"API": "/api", "MIXED": "/two"})
+	p.learn(page, map[string]string{"MIXED": "/one"})
+	p.learn(other, map[string]string{"API": "/other"})
+	for name, want := range map[string]string{"API": "/api true", "HOST": " true", "MIXED": "", "NONE": ""} {
+		got, ok := p.base("https://a.test", name)
+		if text := got + " true"; ok != (want != "") || ok && text != want {
+			t.Errorf("%s = %q %v, want %q", name, got, ok, want)
+		}
+	}
+}
+
+func TestFingerprint(t *testing.T) {
+	print := func(kind, path, body string) string {
+		u, err := urlx.Parse("https://a.test" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fingerprint(proxy.Content{URL: u, Header: http.Header{"Content-Type": {kind}}}, []byte(body))
+	}
+	page := print("text/html", "/one", `<form action="/one"><input value="Zk3kq0aXw81bTq9LmN2p"><i>1798739000123</i>Hello</form>`)
+	if got := print("Text/HTML; charset=utf-8", "/two", `<form action="/two"><input value="q8JmX72LpAz0Rt5VbYcD"><i>1798739999999</i>Hello</form>`); got != page {
+		t.Error("a token, a time and the address made a difference")
+	}
+	if got := print("text/html", "/one", `<form action="/one"><input value="Zk3kq0aXw81bTq9LmN2p"><i>1798739000123</i>Goodbye</form>`); got == page {
+		t.Error("another text made no difference")
+	}
+	if print("text/html", "/", "internationalization") == print("text/html", "/", "characteristically") {
+		t.Error("long words made no difference")
+	}
+	if print("text/javascript", "/a.js", `v="1798739000123"`) == print("text/javascript", "/a.js", `v="1798739000124"`) {
+		t.Error("a changed script went unnoticed")
+	}
+}
+
+func TestRepeatedPages(t *testing.T) {
+	s := &sink{}
+	seen := func(path, body string) bool {
+		u, err := urlx.Parse("https://a.test" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.repeated(proxy.Content{URL: u, Header: http.Header{"Content-Type": {"text/html"}}, Body: []byte(body)})
+	}
+	for i := range maxCopies + 3 {
+		if got := seen(fmt.Sprintf("/a/%d", i), "app"); got != (i >= maxCopies) {
+			t.Errorf("copy %d: %v", i, got)
+		}
+	}
+	if seen("/a/0", "app") || seen("/a/0?page=2", "app") || seen("/b", "another page") || seen("/c", "") {
+		t.Error("a page that is no copy counts as one")
+	}
+}
+
 func TestHarmless(t *testing.T) {
 	for raw, want := range map[string]bool{
 		"https://a.test/api/users": true, "https://a.test/deleted-items": true, "https://a.test/api/verify-email/1": false, "https://a.test/logout": false, "https://a.test/log-out": false,
 		"https://a.test/a.php?do=delete": false, "https://a.test/a.php?delete=1": false, "https://a.test/a?key=abc": false, "https://a.test/a.woff2": false, "wss://a.test/ws": false, "https://a.test/account/reset": false,
+		"https://a.test/api/deleteUser": false, "https://a.test/rest/saveLoginIp": false, "https://a.test/api/logOut": false, "https://a.test/api/userAddress": true, "https://a.test/a?action=sendMail": false,
 	} {
 		u, err := urlx.Parse(raw)
 		if err != nil {

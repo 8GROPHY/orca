@@ -1,11 +1,14 @@
 package engine
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/8GROPHY/orca/internal/adapter"
 	"github.com/8GROPHY/orca/internal/analyze"
@@ -28,8 +31,13 @@ const (
 // is read once.
 type pages struct {
 	mu    sync.Mutex
-	title map[string]string   // by URL and hash of the content
-	ranBy map[string]urlx.URL // the first page that runs a script of another host, by the URL of the script or of its source map
+	title map[string]string            // by URL and hash of the content
+	ranBy map[string]urlx.URL          // the first page that runs a script of another host, by the URL of the script or of its source map
+	bases map[string]map[string]string // values of names such as API_URL, by the site whose scripts have them
+}
+
+func newPages() pages {
+	return pages{title: map[string]string{}, ranBy: map[string]urlx.URL{}, bases: map[string]map[string]string{}}
 }
 
 func (p *pages) known(key string) (title string, ok bool) {
@@ -65,6 +73,40 @@ func (p *pages) document(script urlx.URL) urlx.URL {
 	return p.ranBy[script.Normalized]
 }
 
+// site returns the origin that addresses in a script are relative to.
+func (p *pages) site(script urlx.URL) string {
+	if d := p.document(script); d.Host != "" {
+		return d.Origin()
+	}
+	return script.Origin()
+}
+
+// learn adds the bases of one script to those of its site.
+func (p *pages) learn(script urlx.URL, bases map[string]string) {
+	site := p.site(script)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	known := p.bases[site]
+	if known == nil {
+		known = map[string]string{}
+		p.bases[site] = known
+	}
+	for name, v := range bases {
+		if old, ok := known[name]; ok && old != v {
+			v = mine.Ambiguous
+		}
+		known[name] = v
+	}
+}
+
+// base returns the value of a name in the scripts of a site.
+func (p *pages) base(site, name string) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	v, ok := p.bases[site][name]
+	return v, ok && v != mine.Ambiguous
+}
+
 // content reads a response: for patterns, for the endpoints it names, and for
 // what identifies it later. The response itself is not kept, and evidence of a
 // credential is shortened.
@@ -77,8 +119,7 @@ func (s *sink) content(c proxy.Content) {
 	out := model.Content{URL: c.URL, Method: c.Method, Status: c.Status, State: state, Size: int64(len(text))}
 	var found mine.Result
 	if len(text) > 0 {
-		sum := sha256.Sum256(text)
-		hash := hex.EncodeToString(sum[:8])
+		hash := fingerprint(c, text)
 		if state == model.ContentRead {
 			out.Hash = hash
 		}
@@ -91,6 +132,7 @@ func (s *sink) content(c proxy.Content) {
 			out.Matches = matches(c.URL.Host, text, found.Files)
 			s.x.pages.remember(key, found.Title)
 			s.x.pages.runs(c.URL, found.Scripts)
+			s.x.pages.learn(c.URL, found.Bases)
 			if page := s.x.pages.document(c.URL); page.Host != "" {
 				s.x.pages.runs(page, found.Maps)
 			}
@@ -112,6 +154,63 @@ func (s *sink) content(c proxy.Content) {
 	}
 	s.batch.Contents = append(s.batch.Contents, out)
 	_ = s.maybeFlush() // the error is kept and returned by flush
+}
+
+// What differs between two copies of the same page: random tokens, times and
+// other long numbers, and the address that was asked for.
+var volatile = regexp.MustCompile(`[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}|[A-Za-z0-9+_=]{16,}|[0-9]{6,}`)
+
+// fingerprint identifies the content of a response. For pages it leaves out
+// what is different every time.
+func fingerprint(c proxy.Content, text []byte) string {
+	if isPage(c) {
+		if len(c.URL.Path) > 1 {
+			text = bytes.ReplaceAll(text, []byte(c.URL.Path), nil)
+		}
+		text = volatile.ReplaceAllFunc(text, func(m []byte) []byte {
+			if bytes.IndexFunc(m, unicode.IsDigit) < 0 {
+				return m // a long word
+			}
+			return nil
+		})
+	}
+	sum := sha256.Sum256(text)
+	return hex.EncodeToString(sum[:8])
+}
+
+func isPage(c proxy.Content) bool {
+	return strings.Contains(strings.ToLower(c.Header.Get("Content-Type")), "html")
+}
+
+// maxCopies is how many addresses with the same page a tool may read.
+const maxCopies = 5
+
+// repeated reports whether the tool has read the same page under enough other
+// addresses, see proxy.Hooks.
+func (s *sink) repeated(c proxy.Content) bool {
+	text, _ := analyze.Text(c.Body, c.Header.Get("Content-Type"), c.Header.Get("Content-Encoding"), c.Truncated, maxText)
+	if len(text) == 0 {
+		return false
+	}
+	hash, address := fingerprint(c, text), c.URL.Origin()+c.URL.Path
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.copies == nil {
+		s.copies = map[string]map[string]bool{}
+	}
+	seen := s.copies[hash]
+	if seen == nil {
+		seen = map[string]bool{}
+		s.copies[hash] = seen
+	}
+	if seen[address] {
+		return false
+	}
+	if len(seen) == maxCopies {
+		return true
+	}
+	seen[address] = true
+	return false
 }
 
 // matches applies the patterns to a page, or to the original files in a source

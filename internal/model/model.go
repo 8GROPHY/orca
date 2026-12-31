@@ -119,6 +119,7 @@ type Task struct {
 const (
 	PurposeSourceMap = "source-map" // read the source maps that scripts name
 	PurposeProbe     = "probe"      // open endpoints that were found but never opened
+	PurposeGuess     = "guess"      // see whether addresses exist whose start the code does not show
 )
 
 // Host returns the host a task works on.

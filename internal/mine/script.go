@@ -11,11 +11,16 @@ import (
 // script finds the addresses in a script. file is the name of the original
 // source, for scripts from a source map.
 func (c *collector) script(src, source, file string) {
-	s := &scriptReader{lexer: lex(src), c: c, source: source, file: file, line: 1}
+	s := &scriptReader{lexer: lex(src), c: c, source: source, file: file, line: 1, fields: map[string]base{}}
 	s.constants()
 	for i := 0; i < len(s.toks); i++ {
-		if s.isString(i) {
+		switch {
+		case s.isString(i):
 			i = max(i, s.expression(i))
+		case s.isIdent(i) && s.text(i) == "class" && !s.is(i-1, '.'):
+			clear(s.fields)
+		case s.is(i, '='):
+			s.assignment(i)
 		}
 	}
 	s.compiledGraphQL()
@@ -27,8 +32,70 @@ type scriptReader struct {
 	source, file string
 
 	consts  map[string]string // names that always stand for the same address
+	fields  map[string]base   // of the current class, by their latest value
 	line    int               // of the byte at counted
 	counted int
+}
+
+// base is the start of an address: something with a name whose value the code
+// does not show, and what follows it.
+type base struct{ name, value string }
+
+// lookup returns what is known about a name.
+func (s *scriptReader) lookup(name string) (b base, ok bool) {
+	if field, isField := strings.CutPrefix(name, this); isField {
+		if b, ok := s.fields[field]; ok {
+			return b, true
+		}
+		name = field
+	}
+	v, ok := s.consts[name]
+	return base{value: v}, ok && v != Ambiguous
+}
+
+// assignment follows the fields of a class, as in
+//
+//	class Users { url = this.server + "/api/users"; all() { return get(this.url + "/all") } }
+//
+// at is the position of an equals sign.
+func (s *scriptReader) assignment(at int) {
+	field := s.field(at)
+	if field == "" {
+		return
+	}
+	delete(s.fields, field)
+	if s.isString(at + 1) {
+		return // expression reads it
+	}
+	next, name, ok := s.operand(at + 1)
+	if !ok || !s.is(next, ';') && !s.is(next, '}') && !s.is(next, ')') && !s.is(next, ',') {
+		return
+	}
+	if b, ok := s.lookup(name); ok {
+		s.fields[field] = b
+	} else if n := placeholderName(name); n != "param" && baseName.MatchString(n) {
+		s.fields[field] = base{name: n}
+	}
+}
+
+// field returns the name of the field that the equals sign at sets.
+func (s *scriptReader) field(at int) string {
+	i := at - 1
+	if s.is(i-1, ':') && s.isIdent(i-2) {
+		i -= 2 // TypeScript: name: string = …
+	}
+	if !s.is(at, '=') || s.is(at-1, '=') || s.is(at+1, '=') || !s.isIdent(i) || len(s.text(i)) < 3 {
+		return ""
+	}
+	switch before := s.text(i - 1); before {
+	case ".":
+		if s.text(i-2) == "this" {
+			return s.text(i)
+		}
+	case "{", ";", "}", "private", "public", "protected", "readonly", "static":
+		return s.text(i)
+	}
+	return ""
 }
 
 func (s *scriptReader) lineAt(token int) int {
@@ -46,6 +113,12 @@ var (
 	noScheme = regexp.MustCompile(`^//[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}([:/?]|$)`)
 )
 
+// Ambiguous is the value of a name that stands for more than one thing.
+const Ambiguous = "\x00"
+
+// baseName is what people call the start of addresses.
+var baseName = regexp.MustCompile(`(?i)(url|uri|host|server|base|api|endpoint|origin|prefix|domain|gateway|backend)`)
+
 // constants learns names such as API_URL whose value is an address. A name
 // with two values is not a constant; minified code reuses short names.
 func (s *scriptReader) constants() {
@@ -59,13 +132,28 @@ func (s *scriptReader) constants() {
 			continue
 		}
 		v := s.value(i)
-		if !absolute.MatchString(v) && !(strings.HasPrefix(v, "/") && len(v) > 1 && plausible(v)) {
+		known := baseName.MatchString(name)
+		if known && (v == "." || v == "./" || v == "/") {
+			v = "" // the site itself
+		} else if (v != "" || !known) && !absolute.MatchString(v) && !(strings.HasPrefix(v, "/") && len(v) > 1 && plausible(v)) {
 			continue
 		}
 		if old, ok := s.consts[name]; ok && old != v {
-			v = ""
+			v = Ambiguous
 		}
 		s.consts[name] = v
+	}
+	for name, v := range s.consts {
+		if !baseName.MatchString(name) {
+			continue
+		}
+		if s.c.bases == nil {
+			s.c.bases = map[string]string{}
+		}
+		if old, ok := s.c.bases[name]; ok && old != v {
+			v = Ambiguous
+		}
+		s.c.bases[name] = v
 	}
 }
 
@@ -134,7 +222,9 @@ func (s *scriptReader) expression(i int) int {
 	if s.is(i-1, '+') {
 		unknown = true
 		if j := i - 2; s.isIdent(j) {
-			prefix = s.text(j)
+			if prefix = s.text(j); s.is(j-1, '.') && s.text(j-2) == "this" {
+				prefix = this + prefix
+			}
 			for start = j; s.is(start-1, '.') && s.isIdent(start-2); start -= 2 {
 			}
 		} else if s.is(j, ')') || s.is(j, ']') {
@@ -157,43 +247,25 @@ func (s *scriptReader) expression(i int) int {
 		if !ok {
 			break
 		}
-		if v := s.consts[name]; v != "" {
-			value += v
+		if b, ok := s.lookup(name); ok && b.name == "" && b.value != "" {
+			value += b.value
 		} else {
 			value += mark + name + mark
 		}
 		end = next
 	}
-	if len(value) < 2 || len(value) > maxAddress {
+	if value == "" || len(value) < 2 && !unknown || len(value) > maxAddress {
 		return end - 1
+	}
+	ctx := s.context(start, end)
+	if rest, ok := strings.CutPrefix(value, mark); ok && !unknown { // `${API_URL}/users`
+		prefix, value, _ = strings.Cut(rest, mark)
+		unknown = true
 	}
 	base := ""
 	if unknown {
-		switch v := s.consts[prefix]; {
-		case !strings.HasPrefix(value, "/"):
-			return end - 1 // the end of some other word
-		case v != "":
-			value = strings.TrimSuffix(v, "/") + value
-		default:
-			base = placeholderName(prefix)
-			if base == "param" {
-				base = "base"
-			}
-		}
-	}
-	ctx := s.context(start, end)
-	if rest, ok := strings.CutPrefix(value, mark); ok { // `${API_URL}/users`
-		name, tail, _ := strings.Cut(rest, mark)
-		if !strings.HasPrefix(tail, "/") || len(tail) < 2 {
+		if base, value = s.join(prefix, value); value == "" {
 			return end - 1
-		}
-		if v := s.consts[name]; v != "" {
-			value = strings.TrimSuffix(v, "/") + tail
-		} else {
-			value = tail
-			if base = placeholderName(name); base == "param" {
-				base = "base"
-			}
 		}
 	}
 	switch {
@@ -221,8 +293,36 @@ func (s *scriptReader) expression(i int) int {
 	if strings.ContainsAny(value, " \"'<>\\^|\t\n") || strings.Contains(value, "*") {
 		return end - 1
 	}
+	if s.is(start-1, '=') && base != "page" {
+		s.set(start-1, base, value)
+	}
 	s.c.address(model.Route{Method: ctx.method, Params: ctx.params, Source: s.source, File: s.file, Line: s.lineAt(first)}, base, value)
 	return end - 1
+}
+
+// set remembers the address that a field of a class gets.
+func (s *scriptReader) set(at int, name, value string) {
+	if field := s.field(at); field != "" && !strings.Contains(value, "?") {
+		s.fields[field] = base{name, value}
+	}
+}
+
+// join puts what is known about prefix in front of an address. It returns an
+// empty value if the result is no address.
+func (s *scriptReader) join(prefix, value string) (name, joined string) {
+	b, ok := s.lookup(prefix)
+	switch {
+	case ok && strings.HasSuffix(b.value, "/") && value != "" && identByte(value[0]):
+		return b.name, b.value + value // API = "/api/" and API + "users"
+	case !strings.HasPrefix(value, "/") || len(value) < 2 && b.value == "":
+		return "", "" // the end of some other word
+	case ok:
+		return b.name, strings.TrimSuffix(b.value, "/") + value
+	}
+	if name = placeholderName(prefix); name == "param" {
+		name = "base"
+	}
+	return name, value
 }
 
 func hostEnd(s string) int {

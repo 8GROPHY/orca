@@ -1,6 +1,9 @@
 package proxy
 
 import (
+	"bytes"
+	"compress/gzip"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -109,5 +112,80 @@ func TestContentHook(t *testing.T) {
 	}
 	if len(requests) != 1 { // the HEAD request in scope
 		t.Errorf("%d more requests than the tool sent", len(requests)-1)
+	}
+}
+
+// TestRepeatedPage checks that a tool gets a page without its content, and so
+// without its links, when the hook knows it, and that ORCA still gets all of it.
+func TestRepeatedPage(t *testing.T) {
+	var packed bytes.Buffer
+	z := gzip.NewWriter(&packed)
+	fmt.Fprint(z, "<a href=/x>again</a>")
+	z.Close()
+	long := strings.Repeat("0123456789abcdef", (maxCapture+4096)/16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/packed":
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Write(packed.Bytes())
+		case "/data":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, "again")
+		case "/missing":
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, "again")
+		case "/long":
+			io.WriteString(w, long)
+		case "/new":
+			io.WriteString(w, "new")
+		case "/cut":
+			w.Header().Set("Content-Length", "100000")
+			io.WriteString(w, long[:50000])
+		default:
+			io.WriteString(w, "again")
+		}
+	}))
+	t.Cleanup(srv.Close)
+	rule, err := scope.ParseRule("127.0.0.1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := NewGate(GateConfig{Policies: []*scope.Policy{scope.NewPolicy([]scope.Rule{rule})}, RatePerHost: 1000, RateTotal: 1000, MaxRequestsPerHost: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(g.Close)
+	seen := make(chan Content, 20)
+	p, err := g.Start(t.Context(), Hooks{Content: func(c Content) { seen <- c }, Repeated: func(c Content) bool { return c.URL.Path != "/new" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	pu, _ := url.Parse(p.URL())
+	c := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(pu), DisableCompression: true}}
+	t.Cleanup(c.CloseIdleConnections)
+	for _, tc := range []struct {
+		path       string
+		tool, orca int // bytes that each of them gets
+	}{
+		{"/page", 0, 5}, {"/packed", 0, packed.Len()}, {"/new", 3, 3}, {"/data", 5, 5}, {"/missing", 5, 5}, {"/long", len(long), maxCapture}, {"/cut", 50000, 50000},
+	} {
+		resp, err := c.Get(srv.URL + tc.path)
+		if err != nil {
+			t.Fatal(tc.path, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if len(body) != tc.tool || (err != nil) != (tc.path == "/cut") {
+			t.Errorf("%s: the tool got %d bytes, want %d, %v", tc.path, len(body), tc.tool, err)
+		}
+		if tc.tool == 0 && (resp.StatusCode != 200 || resp.Header.Get("Content-Encoding") != "" || resp.Header.Get("Content-Type") != "text/html") {
+			t.Errorf("%s: %d %v", tc.path, resp.StatusCode, resp.Header)
+		}
+		got := <-seen
+		if len(got.Body) != tc.orca || got.Truncated != (tc.path == "/cut" || tc.path == "/long") || (got.Header.Get("Content-Encoding") != "") != (tc.path == "/packed") {
+			t.Errorf("%s: ORCA got %d bytes, truncated %v, %v", tc.path, len(got.Body), got.Truncated, got.Header)
+		}
 	}
 }

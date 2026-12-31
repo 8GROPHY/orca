@@ -188,8 +188,27 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, raw string) {
 	if resp.ContentLength > p.limit && r.Method != http.MethodHead {
 		resp.Header.Del("Content-Length") // truncated below
 	}
+	header, body, captured := resp.Header, io.LimitReader(resp.Body, p.limit), (*capture)(nil)
+	if p.hooks.Content != nil && r.Method != http.MethodHead {
+		captured = &capture{r: body, limit: captureLimit(r.URL)}
+		body = captured
+		// Also when the tool hangs up early: what it read was read.
+		defer func() { p.hooks.content(captured, r.Method, resp, raw) }()
+	}
+	if captured != nil && p.hooks.Repeated != nil && r.Method == http.MethodGet && resp.StatusCode == http.StatusOK &&
+		strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html") {
+		// The decision needs the whole page.
+		_, _ = io.Copy(io.Discard, io.LimitReader(captured, int64(captured.limit))) // an error comes again below
+		if c, ok := captured.content(r.Method, resp, raw); ok && !c.Truncated && p.hooks.Repeated(c) {
+			header, body = header.Clone(), http.NoBody
+			header.Del("Content-Length")
+			header.Del("Content-Encoding")
+		} else {
+			body = io.MultiReader(bytes.NewReader(captured.buf.Bytes()), captured)
+		}
+	}
 	h := w.Header()
-	for k, vs := range resp.Header {
+	for k, vs := range header {
 		h[k] = vs
 	}
 	if _, ok := h["Date"]; !ok {
@@ -199,24 +218,20 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, raw string) {
 		h["Content-Type"] = nil // no sniffing: report what the target sent
 	}
 	w.WriteHeader(resp.StatusCode)
-	body := io.LimitReader(resp.Body, p.limit)
-	if p.hooks.Content != nil && r.Method != http.MethodHead {
-		c := &capture{r: body, limit: captureLimit(r.URL)}
-		body = c
-		// Also when the tool hangs up early: what it read was read.
-		defer func() { p.hooks.content(c, r.Method, resp, raw) }()
-	}
 	if _, err := io.Copy(w, body); err != nil {
 		panic(http.ErrAbortHandler)
 	}
 }
 
 func (h Hooks) content(c *capture, method string, resp *http.Response, raw string) {
-	u, err := urlx.Parse(raw)
-	if err != nil {
-		return // the gate parsed the same text before
+	if out, ok := c.content(method, resp, raw); ok {
+		h.Content(out)
 	}
-	h.Content(Content{URL: u, Method: method, Status: resp.StatusCode, Header: resp.Header, Body: c.buf.Bytes(), Truncated: !c.complete || c.dropped})
+}
+
+func (c *capture) content(method string, resp *http.Response, raw string) (Content, bool) {
+	u, err := urlx.Parse(raw) // the gate parsed the same text before
+	return Content{URL: u, Method: method, Status: resp.StatusCode, Header: resp.Header, Body: c.buf.Bytes(), Truncated: !c.complete || c.dropped}, err == nil
 }
 
 // Bounds of the memory used to keep a copy of one response. Source maps hold
