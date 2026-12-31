@@ -39,7 +39,8 @@ const (
 )
 
 // Rule is one pattern of the report. Patterns use only syntax that Go and
-// "grep -E" read the same way, so a researcher can repeat every match.
+// "grep -E" read the same way, so a researcher can repeat every match. The
+// grep of macOS repeats something at most 255 times.
 type Rule struct {
 	ID       string
 	Title    string

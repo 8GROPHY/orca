@@ -36,7 +36,7 @@ func credential(r Rule, services ...service) Rule {
 
 var (
 	cloudCredential = credential(Rule{ID: "cloud-credential", Title: "Cloud credential in a response"},
-		service{name: "AWS", pattern: `(AKIA|ASIA)[A-Z2-7]{16}|ABSK[0-9A-Za-z+/]{109,269}`, hints: []string{"AKIA", "ASIA", "ABSK"}},
+		service{name: "AWS", pattern: `(AKIA|ASIA)[A-Z2-7]{16}|ABSK[0-9A-Za-z+/]{109,}`, hints: []string{"AKIA", "ASIA", "ABSK"}},
 		service{name: "Azure", pattern: `(AccountKey=[0-9A-Za-z+/]{86}|SharedAccessKey=[0-9A-Za-z+/]{43})=|[0-9A-Za-z_~.-]{3}[0-9]Q~[0-9A-Za-z_~.-]{31,34}`, hints: []string{"AccountKey=", "SharedAccessKey=", "Q~"}},
 		service{name: "Google Cloud", pattern: `GOCSPX-[0-9A-Za-z_-]{28}|ya29\.[0-9A-Za-z_-]{30,}`, hints: []string{"GOCSPX-", "ya29."}},
 		service{name: "Alibaba Cloud", pattern: `LTAI[0-9A-Za-z]{20}`, hints: []string{"LTAI"}},

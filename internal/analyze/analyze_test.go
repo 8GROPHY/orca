@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -562,12 +564,18 @@ func TestGrepFindsTheSame(t *testing.T) {
 }
 
 func TestRulesAreComplete(t *testing.T) {
+	count := regexp.MustCompile(`[{,]([0-9]+)`)
 	seen := map[string]bool{}
 	for _, r := range Rules {
 		if seen[r.ID] || r.Title == "" || r.Why == "" || r.Check == "" || r.Priority == None {
 			t.Errorf("rule %+v", r)
 		}
 		seen[r.ID] = true
+		for _, m := range count.FindAllStringSubmatch(r.Pattern, -1) {
+			if n, _ := strconv.Atoi(m[1]); n > 255 {
+				t.Errorf("%s repeats something %d times, and the grep of macOS allows 255", r.ID, n)
+			}
+		}
 		if r.Where == InContent && len(r.hints) == 0 && !r.ownDomain {
 			t.Errorf("%s has no hints", r.ID)
 		}
@@ -577,7 +585,7 @@ func TestRulesAreComplete(t *testing.T) {
 			}
 		}
 	}
-	for i, id := range map[int]string{groupManagement: "management", groupSensitive: "sensitive", groupScript: "javascript", groupStatic: "static", groupOther: "other"} {
+	for i, id := range map[int]string{groupManagement: "management", groupAPI: "api", groupSensitive: "sensitive", groupScript: "javascript", groupStatic: "static", groupOther: "other"} {
 		if Groups[i].ID != id {
 			t.Errorf("group %d is %s, want %s", i, Groups[i].ID, id)
 		}
