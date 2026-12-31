@@ -44,16 +44,23 @@ type record struct {
 	Observed         []model.ObservedResponse `json:"observed,omitempty"`
 	Redacted         bool                     `json:"redacted,omitempty"`
 
-	endpointKey string
-	js          bool
+	line line // for every level
+	js   bool
 }
 
-func newRecord(r model.URLRecord, redact bool) *record {
+// newRecord returns the exported form of a URL, encoded in the formats.
+func newRecord(r model.URLRecord, redact bool, formats []string) (*record, error) {
+	out := exported(r, redact)
+	var err error
+	out.line, err = newLine(formats, out, r.URL.Origin()+r.URL.Path, out.URL, out.cells)
+	return out, err
+}
+
+func exported(r model.URLRecord, redact bool) *record {
 	u := r.URL
 	out := &record{URL: u.Normalized, Scheme: u.Scheme, Host: u.Host, Port: u.Port, RegisteredDomain: r.RegisteredDomain,
 		Path: u.Path, Query: u.Query, Params: u.ParamNames(), Extension: u.Extension(), Sources: r.Tools,
-		Provenance: r.Provenance, FirstSeen: stamp(r.FirstSeen), LastSeen: stamp(r.LastSeen), Observed: r.Observed,
-		endpointKey: u.Origin() + u.Path, js: u.IsJavaScript()}
+		Provenance: r.Provenance, FirstSeen: stamp(r.FirstSeen), LastSeen: stamp(r.LastSeen), Observed: r.Observed, js: u.IsJavaScript()}
 	if !redact {
 		return out
 	}
@@ -175,24 +182,25 @@ func newLevel(dir string, o Options) (*level, error) {
 }
 
 func (l *level) add(r *record) error {
-	errs := []error{l.urls.add(r, r.endpointKey, r.URL, r.cells)}
+	errs := []error{l.urls.write(r.line)}
 	if l.js != nil && r.js {
-		errs = append(errs, l.js.uniqueLine(r.endpointKey, r.URL))
+		errs = append(errs, l.js.uniqueLine(r.line.key, r.URL))
 	}
 	if l.params != nil && len(r.Params) > 0 {
-		errs = append(errs, l.params.uniqueLine(r.endpointKey, r.URL))
+		errs = append(errs, l.params.uniqueLine(r.line.key, r.URL))
 	}
 	return errors.Join(errs...)
 }
 
-func (l *level) addEndpoint(e *Endpoint) error {
+// addEndpoint takes an endpoint and its encoded form.
+func (l *level) addEndpoint(e *Endpoint, encoded line) error {
 	if l.priority != nil {
 		l.top.Add(e.Score, e.Endpoint, e)
 	}
 	if l.endpoints == nil {
 		return nil
 	}
-	return l.endpoints.add(e, "", "", e.cells)
+	return l.endpoints.write(encoded)
 }
 
 func (l *level) close() error {

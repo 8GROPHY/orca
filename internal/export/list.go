@@ -1,6 +1,7 @@
 package export
 
 import (
+	"bytes"
 	"encoding/csv"
 	"errors"
 	"path/filepath"
@@ -12,13 +13,40 @@ import (
 // list writes the same records as lines of text, JSON Lines, a JSON array and
 // CSV rows, whichever of them are selected.
 type list struct {
+	formats                    []string
 	txt, jsonl, array, csvFile *file
-	csv                        *csv.Writer
 	n                          int
 }
 
+// line is a record in every selected format.
+type line struct {
+	key, text string // the text is left out if it repeats an earlier one with the same key
+	json, csv []byte
+}
+
+// newLine encodes v as JSON and cells as a CSV row, if the formats ask for it.
+func newLine(formats []string, v any, key, text string, cells func() []string) (line, error) {
+	l := line{key: key, text: text}
+	var err error
+	if slices.Contains(formats, "json") || slices.Contains(formats, "jsonl") {
+		l.json, err = marshal(v)
+	}
+	if slices.Contains(formats, "csv") {
+		l.csv = csvRow(report.Row(cells()...))
+	}
+	return l, err
+}
+
+func csvRow(cells []string) []byte {
+	var b bytes.Buffer
+	w := csv.NewWriter(&b)
+	_ = w.Write(cells) // a buffer takes everything
+	w.Flush()
+	return b.Bytes()
+}
+
 func newList(dir, name string, formats, header []string) (*list, error) {
-	l := &list{}
+	l := &list{formats: formats}
 	var errs []error
 	open := func(format string) *file {
 		if !slices.Contains(formats, format) {
@@ -33,21 +61,29 @@ func newList(dir, name string, formats, header []string) (*list, error) {
 		return nil, errors.Join(err, l.closeFiles())
 	}
 	if l.csvFile != nil {
-		l.csv = csv.NewWriter(l.csvFile.w)
-		return l, l.csv.Write(header)
+		_, err := l.csvFile.w.Write(csvRow(header))
+		return l, err
 	}
 	return l, nil
 }
 
-// add writes one record: v as JSON, line as text unless it repeats an earlier
-// line with the same key, and cells as a CSV row.
-func (l *list) add(v any, key, line string, cells func() []string) error {
+// add writes one record; see newLine.
+func (l *list) add(v any, key, text string, cells func() []string) error {
+	rec, err := newLine(l.formats, v, key, text, cells)
+	if err != nil {
+		return err
+	}
+	return l.write(rec)
+}
+
+func (l *list) write(rec line) error {
 	var errs []error
 	if l.txt != nil {
-		errs = append(errs, l.txt.uniqueLine(key, line))
+		errs = append(errs, l.txt.uniqueLine(rec.key, rec.text))
 	}
 	if l.jsonl != nil {
-		errs = append(errs, l.jsonl.json(v))
+		_, err := l.jsonl.w.Write(rec.json)
+		errs = append(errs, err, l.jsonl.w.WriteByte('\n'))
 	}
 	if l.array != nil {
 		sep := ",\n"
@@ -55,12 +91,12 @@ func (l *list) add(v any, key, line string, cells func() []string) error {
 			sep = "[\n"
 		}
 		_, err := l.array.w.WriteString(sep)
-		b, jerr := marshal(v)
-		_, werr := l.array.w.Write(b)
-		errs = append(errs, err, jerr, werr)
+		_, werr := l.array.w.Write(rec.json)
+		errs = append(errs, err, werr)
 	}
-	if l.csv != nil {
-		errs = append(errs, l.csv.Write(report.Row(cells()...)))
+	if l.csvFile != nil {
+		_, err := l.csvFile.w.Write(rec.csv)
+		errs = append(errs, err)
 	}
 	l.n++
 	return errors.Join(errs...)
@@ -75,10 +111,6 @@ func (l *list) close() error {
 		}
 		_, err := l.array.w.WriteString(end)
 		errs = append(errs, err)
-	}
-	if l.csv != nil {
-		l.csv.Flush()
-		errs = append(errs, l.csv.Error())
 	}
 	return errors.Join(append(errs, l.closeFiles())...)
 }

@@ -80,7 +80,7 @@ type Rule struct {
 	verify func(found) bool
 
 	re    *regexp.Regexp
-	needs []string // see possible; only for patterns about URLs
+	needs []string // see textIndex; only for patterns about URLs
 }
 
 // found is a match in content with its surroundings.
@@ -165,3 +165,21 @@ func rulesFor(where Where) []*Rule {
 }
 
 var pathRules, queryRules, contentRules = rulesFor(InPath), rulesFor(InQuery), rulesFor(InContent)
+
+// The patterns that are applied to every URL. pathIndex has those of
+// pathRules and then those of Groups.
+var pathIndex, queryIndex = indexURLs()
+
+func indexURLs() (path, query *textIndex) {
+	var p, q [][]string
+	for _, r := range pathRules {
+		p = append(p, r.needs)
+	}
+	for _, g := range Groups {
+		p = append(p, g.needs)
+	}
+	for _, r := range queryRules {
+		q = append(q, r.needs)
+	}
+	return indexNeeds(p), indexNeeds(q)
+}

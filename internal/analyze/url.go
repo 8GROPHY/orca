@@ -62,14 +62,12 @@ func Path(u urlx.URL, registeredDomain string) (GroupSet, []Hit) {
 	ext := u.Extension()
 	script, static := u.IsJavaScript(), staticExtensions[ext]
 
+	possible := pathIndex.possible(text)
 	var set GroupSet
 	var hits []Hit
-	for _, r := range pathRules {
-		if r.area && (script || static) {
+	for i, r := range pathRules {
+		if !possible.has(i) || r.area && (script || static) {
 			continue // the scripts and images of an admin page are not the page
-		}
-		if !possible(text, r.needs) {
-			continue
 		}
 		loc := r.re.FindStringIndex(text)
 		if loc == nil {
@@ -92,7 +90,7 @@ func Path(u urlx.URL, registeredDomain string) (GroupSet, []Hit) {
 		return set | 1<<groupStatic, hits
 	}
 	for i, g := range Groups {
-		if g.re != nil && possible(text, g.needs) && g.re.MatchString(text) {
+		if g.re != nil && possible.has(len(pathRules)+i) && g.re.MatchString(text) {
 			set |= 1 << i
 		}
 	}
@@ -165,9 +163,10 @@ func Query(r model.URLRecord) []Hit {
 		full += "?" + u.Query
 	}
 	low := lower(full)
+	possible := queryIndex.possible(low)
 	key := template(u.Origin() + u.Path)
 	var hits []Hit
-	for _, rule := range queryRules {
+	for i, rule := range queryRules {
 		if rule.ID == "secret-in-url" {
 			if h, ok := secretInURL(rule, r); ok {
 				h.Key = key + " " + h.Evidence
@@ -175,7 +174,7 @@ func Query(r model.URLRecord) []Hit {
 			}
 			continue
 		}
-		if !possible(low, rule.needs) || !rule.re.MatchString(low) {
+		if !possible.has(i) || !rule.re.MatchString(low) {
 			continue
 		}
 		names := paramNames(rule, full, low)
@@ -187,16 +186,27 @@ func Query(r model.URLRecord) []Hit {
 // secretInURL also looks at the URLs as the tools reported them, because
 // normalizing drops the user name, password and fragment.
 func secretInURL(rule *Rule, r model.URLRecord) (Hit, bool) {
-	raws := []string{r.URL.Normalized}
-	for _, p := range r.Provenance {
-		raws = append(raws, p.Original)
+	at := slices.Index(queryRules, rule)
+	check := func(raw string) (Hit, bool) {
+		low := lower(raw)
+		if !queryIndex.possible(low).has(at) {
+			return Hit{}, false
+		}
+		names := paramNames(rule, raw, low)
+		return Hit{Rule: rule, Target: raw, Evidence: names}, names != ""
 	}
-	for _, raw := range raws {
-		if names := paramNames(rule, raw, lower(raw)); names != "" {
-			return Hit{Rule: rule, Target: raw, Evidence: names}, true
+	hit, ok := check(r.URL.Normalized)
+	last := r.URL.Normalized
+	for _, p := range r.Provenance {
+		if ok {
+			break
+		}
+		if p.Original != last { // most tools report the same text
+			hit, ok = check(p.Original)
+			last = p.Original
 		}
 	}
-	return Hit{}, false
+	return hit, ok
 }
 
 // ContentHit describes a pattern found in the content of a page.
@@ -222,9 +232,6 @@ const maxNames = 5
 
 // paramNames lists the parameters that a rule matches.
 func paramNames(rule *Rule, text, low string) string {
-	if !possible(low, rule.needs) {
-		return ""
-	}
 	var out []string
 	for _, loc := range rule.re.FindAllStringIndex(low, maxNames) {
 		name := "user name and password"
@@ -244,12 +251,19 @@ func paramNames(rule *Rule, text, low string) string {
 
 // lower maps ASCII letters only, so positions stay the same.
 func lower(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' {
-			return r + 'a' - 'A'
+	var b []byte
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= 'A' && c <= 'Z' {
+			if b == nil {
+				b = []byte(s)
+			}
+			b[i] = c + 'a' - 'A'
 		}
-		return r
-	}, s)
+	}
+	if b == nil {
+		return s
+	}
+	return string(b)
 }
 
 // Display returns a URL without passwords, sensitive parameter values,
@@ -283,9 +297,9 @@ func hidePersonal(raw string) string {
 
 // Hide replaces credentials that have a known format in any text.
 func Hide(s string) string {
-	for _, r := range credentialRules {
-		if r.hinted(s) {
-			s = r.re.ReplaceAllLiteralString(s, urlx.Redacted)
+	for possible, i := credentialIndex.possible(s), 0; possible != 0 && i < len(credentialRules); i++ {
+		if possible.has(i) {
+			s = credentialRules[i].re.ReplaceAllLiteralString(s, urlx.Redacted)
 		}
 	}
 	return s
@@ -293,19 +307,20 @@ func Hide(s string) string {
 
 // hasCredential reports whether text has a credential of a known format.
 func hasCredential(s string) bool {
-	return slices.ContainsFunc(credentialRules, func(r *Rule) bool { return r.hinted(s) && r.re.MatchString(s) })
-}
-
-// hinted reports whether s has a hint of the rule. Most texts have none, and
-// looking for hints is much faster than the pattern.
-func (r *Rule) hinted(s string) bool {
-	return slices.ContainsFunc(r.hints, func(h string) bool { return strings.Contains(s, h) })
+	possible := credentialIndex.possible(s)
+	for i, r := range credentialRules {
+		if possible.has(i) && r.re.MatchString(s) {
+			return true
+		}
+	}
+	return false
 }
 
 // credentialRules recognize credentials by their format alone. These rules are
 // looked up in init because the checks of other rules use them.
 var (
 	credentialRules []*Rule
+	credentialIndex *textIndex // of their hints
 	personalParam   *Rule
 	supabaseKey     *Rule
 )
@@ -314,6 +329,11 @@ func init() {
 	for _, id := range []string{"cloud-credential", "code-credential", "payment-credential", "message-credential", "ai-credential", "chat-webhook", "google-key", "jwt", "password-hash"} {
 		credentialRules = append(credentialRules, Find(id))
 	}
+	var hints [][]string
+	for _, r := range credentialRules {
+		hints = append(hints, r.hints)
+	}
+	credentialIndex = indexNeeds(hints)
 	personalParam, supabaseKey = Find("personal-param"), Find("supabase-service-key")
 }
 

@@ -38,12 +38,22 @@ func URLs(ctx context.Context, in *intel.Reader, o URLOptions, out io.Writer) er
 			return f.uniqueLine(e.URL.Host, key)
 		})
 	} else {
-		err = in.Each(ctx, func(r model.URLRecord) error {
-			rec := newRecord(r, !o.IncludeSecrets)
-			if o.JSON {
-				return f.json(rec)
+		var formats []string
+		if o.JSON {
+			formats = []string{"jsonl"}
+		}
+		err = intel.EachPrepared(ctx, in, func(r model.URLRecord) prepared {
+			rec, err := newRecord(r, !o.IncludeSecrets, formats)
+			return prepared{rec, err}
+		}, func(_ model.URLRecord, rec prepared) error {
+			if rec.err != nil {
+				return rec.err
 			}
-			return f.uniqueLine(rec.endpointKey, rec.URL)
+			if o.JSON {
+				_, err := f.w.Write(append(rec.line.json, '\n'))
+				return err
+			}
+			return f.uniqueLine(rec.line.key, rec.URL)
 		}, nil)
 	}
 	return errors.Join(err, f.w.Flush())
