@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,7 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/8GROPHY/orca/internal/analyze"
+	"github.com/8GROPHY/orca/internal/intel"
 	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/report"
 	"github.com/8GROPHY/orca/internal/urlx"
 )
 
@@ -63,40 +67,62 @@ func newRecord(r model.URLRecord, redact bool) *record {
 		out.Redacted = out.Redacted || original != p.Original
 		p.Original, p.Parent = original, urlx.Redact(p.Parent)
 	}
+	out.Observed = slices.Clone(r.Observed)
+	for i := range out.Observed {
+		out.Observed[i].Title = analyze.Hide(out.Observed[i].Title)
+	}
 	return out
 }
 
-// endpoint groups URLs with the same scheme, host, port and path.
-type endpoint struct {
-	Endpoint         string   `json:"endpoint"`
-	Host             string   `json:"host"`
-	RegisteredDomain string   `json:"registered_domain"`
-	Path             string   `json:"path"`
-	Params           []string `json:"params"`
-	Variants         int      `json:"url_variants"`
-	Sources          []string `json:"sources"`
-	Methods          []string `json:"observed_methods,omitempty"`
-	Statuses         []int    `json:"observed_statuses,omitempty"`
-	FirstSeen        string   `json:"first_seen"`
-	LastSeen         string   `json:"last_seen"`
+// Endpoint is the exported form of everything known about an address without
+// its query.
+type Endpoint struct {
+	Endpoint         string         `json:"endpoint"`
+	Host             string         `json:"host"`
+	RegisteredDomain string         `json:"registered_domain"`
+	Path             string         `json:"path"`
+	Title            string         `json:"title,omitempty"`
+	Score            int            `json:"score"`
+	Reasons          []intel.Factor `json:"reasons"`
+	Groups           []string       `json:"groups"`
+	Tags             []string       `json:"tags,omitempty"`
+	Params           []string       `json:"params"`
+	Variants         int            `json:"url_variants"`
+	Sources          []string       `json:"sources"`
+	Methods          []string       `json:"observed_methods,omitempty"`
+	CodeMethods      []string       `json:"code_methods,omitempty"`
+	Statuses         []int          `json:"observed_statuses,omitempty"`
+	FirstSeen        string         `json:"first_seen"`
+	LastSeen         string         `json:"last_seen"`
 }
 
-func union[T string | int](a, b []T) []T {
-	out := append(slices.Clone(a), b...)
-	slices.Sort(out)
-	return slices.Compact(out)
+var endpointColumns = []string{"endpoint", "host", "registered_domain", "path", "title", "score", "reasons", "groups", "tags", "params", "url_variants",
+	"sources", "observed_methods", "code_methods", "observed_statuses", "first_seen", "last_seen"}
+
+func newEndpoint(in *intel.Endpoint, redact bool) *Endpoint {
+	e := &Endpoint{Endpoint: in.Key, Host: in.URL.Host, RegisteredDomain: in.RegisteredDomain, Path: in.URL.Path, Title: in.Title, Score: in.Score,
+		Reasons: append([]intel.Factor{}, in.Factors...), Groups: in.Groups.IDs(), Tags: in.Tags, Params: append([]string{}, in.Params...), Variants: in.Variants,
+		Sources: in.Sources, Methods: in.Methods, CodeMethods: in.NamedMethods, Statuses: in.Statuses, FirstSeen: stamp(in.FirstSeen), LastSeen: stamp(in.LastSeen)}
+	if redact {
+		e.Endpoint, e.Path, e.Title = analyze.Hide(e.Endpoint), analyze.Hide(e.Path), analyze.Hide(e.Title)
+		for i := range e.Params {
+			e.Params[i] = analyze.Hide(e.Params[i])
+		}
+		for i := range e.Reasons {
+			e.Reasons[i].Why = analyze.Hide(e.Reasons[i].Why)
+		}
+	}
+	return e
 }
 
-func (e *endpoint) merge(r *record) {
-	e.Variants++
-	e.Params, e.Sources = union(e.Params, r.Params), union(e.Sources, r.Sources)
-	for _, o := range r.Observed {
-		e.Methods, e.Statuses = union(e.Methods, []string{o.Method}), union(e.Statuses, []int{o.Status})
+func (e *Endpoint) cells() []string {
+	var st []string
+	for _, s := range e.Statuses {
+		st = append(st, strconv.Itoa(s))
 	}
-	if e.FirstSeen == "" || r.FirstSeen < e.FirstSeen { // fixed-width timestamps sort as text
-		e.FirstSeen = r.FirstSeen
-	}
-	e.LastSeen = max(e.LastSeen, r.LastSeen)
+	return []string{e.Endpoint, e.Host, e.RegisteredDomain, e.Path, e.Title, strconv.Itoa(e.Score), report.Why(e.Reasons), strings.Join(e.Groups, " "),
+		strings.Join(e.Tags, " "), strings.Join(e.Params, " "), strconv.Itoa(e.Variants), strings.Join(e.Sources, " "), strings.Join(e.Methods, " "),
+		strings.Join(e.CodeMethods, " "), strings.Join(st, " "), e.FirstSeen, e.LastSeen}
 }
 
 var urlColumns = []string{"url", "scheme", "host", "port", "registered_domain", "path", "params", "extension",
@@ -114,17 +140,21 @@ func (r *record) cells() []string {
 // level writes the files of one directory level.
 type level struct {
 	urls       *list
-	endpoints  *list // JSON formats only
+	endpoints  *list // not as text
 	js, params *file // text only
-	cur        *endpoint
+	priority   *file // text only; the other formats have the score of every endpoint
+	top        intel.Top[*Endpoint]
 }
 
+// maxPriority is how many endpoints priority.txt lists.
+const maxPriority = 500
+
 func newLevel(dir string, o Options) (*level, error) {
-	l := &level{}
+	l := &level{top: intel.Top[*Endpoint]{Limit: maxPriority}}
 	var err error
 	l.urls, err = newList(dir, "urls", o.Formats, urlColumns)
-	if f := only(o.Formats, "json", "jsonl"); err == nil && len(f) > 0 {
-		l.endpoints, err = newList(dir, "endpoints", f, nil)
+	if f := only(o.Formats, "json", "jsonl", "csv"); err == nil && len(f) > 0 {
+		l.endpoints, err = newList(dir, "endpoints", f, endpointColumns)
 	}
 	if slices.Contains(o.Formats, "txt") {
 		if err == nil {
@@ -132,6 +162,9 @@ func newLevel(dir string, o Options) (*level, error) {
 		}
 		if err == nil {
 			l.params, err = create(filepath.Join(dir, "parameterized.txt"))
+		}
+		if err == nil {
+			l.priority, err = create(filepath.Join(dir, "priority.txt"))
 		}
 	}
 	if err != nil {
@@ -148,25 +181,30 @@ func (l *level) add(r *record) error {
 	if l.params != nil && len(r.Params) > 0 {
 		errs = append(errs, l.params.uniqueLine(r.endpointKey, r.URL))
 	}
-	if l.endpoints != nil {
-		if l.cur == nil || l.cur.Endpoint != r.endpointKey {
-			errs = append(errs, l.flushEndpoint())
-			l.cur = &endpoint{Endpoint: r.endpointKey, Host: r.Host, RegisteredDomain: r.RegisteredDomain, Path: r.Path, Params: []string{}}
-		}
-		l.cur.merge(r)
-	}
 	return errors.Join(errs...)
 }
 
-func (l *level) flushEndpoint() error {
-	if l.cur == nil {
+func (l *level) addEndpoint(e *Endpoint) error {
+	if l.priority != nil {
+		l.top.Add(e.Score, e.Endpoint, e)
+	}
+	if l.endpoints == nil {
 		return nil
 	}
-	return l.endpoints.add(l.cur, "", "", nil)
+	return l.endpoints.add(e, "", "", e.cells)
 }
 
 func (l *level) close() error {
-	return errors.Join(l.flushEndpoint(), l.closeFiles())
+	var errs []error
+	if l.priority != nil {
+		_, err := l.priority.w.WriteString("# score\tendpoint\treasons\n")
+		errs = append(errs, err)
+		for _, e := range l.top.List() {
+			_, err := fmt.Fprintf(l.priority.w, "%d\t%s\t%s\n", e.Score, e.Endpoint, report.Why(e.Reasons))
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(append(errs, l.closeFiles())...)
 }
 
 func (l *level) closeFiles() error {
@@ -176,7 +214,7 @@ func (l *level) closeFiles() error {
 			errs = append(errs, f.close())
 		}
 	}
-	for _, f := range []*file{l.js, l.params} {
+	for _, f := range []*file{l.js, l.params, l.priority} {
 		if f != nil {
 			errs = append(errs, f.close())
 		}

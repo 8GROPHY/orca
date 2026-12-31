@@ -13,8 +13,8 @@ import (
 	"strings"
 
 	"github.com/8GROPHY/orca/internal/config"
+	"github.com/8GROPHY/orca/internal/intel"
 	"github.com/8GROPHY/orca/internal/model"
-	"github.com/8GROPHY/orca/internal/store"
 	"github.com/8GROPHY/orca/internal/urlx"
 )
 
@@ -279,7 +279,7 @@ func composeJSON(w *bufio.Writer, name, kind string, refs []treeRef) error {
 }
 
 // Tree writes a run's path tree to out as text or JSON.
-func Tree(ctx context.Context, s store.Store, job model.Job, f store.Filter, asJSON bool, out io.Writer) (err error) {
+func Tree(ctx context.Context, in *intel.Reader, asJSON bool, out io.Writer) (err error) {
 	dir, err := os.MkdirTemp("", "orca-tree-")
 	if err != nil {
 		return err
@@ -296,7 +296,7 @@ func Tree(ctx context.Context, s store.Store, job model.Job, f store.Filter, asJ
 		refs = append(refs, ref)
 		return cur.spool(ref.file)
 	}
-	err = s.EachURL(ctx, job.Seq, f, func(r model.URLRecord) error {
+	err = in.Each(ctx, func(r model.URLRecord) error {
 		if cur == nil || cur.root.name != r.URL.Host {
 			if err := flush(); err != nil {
 				return err
@@ -305,7 +305,7 @@ func Tree(ctx context.Context, s store.Store, job model.Job, f store.Filter, asJ
 		}
 		cur.add(r.URL)
 		return nil
-	})
+	}, nil)
 	if err := errors.Join(err, flush()); err != nil {
 		return err
 	}
@@ -314,5 +314,5 @@ func Tree(ctx context.Context, s store.Store, job model.Job, f store.Filter, asJ
 	if asJSON {
 		compose = composeJSON
 	}
-	return errors.Join(compose(w, job.Program+"/"+job.ID, "run", refs), w.Flush())
+	return errors.Join(compose(w, in.Job.Program+"/"+in.Job.ID, "run", refs), w.Flush())
 }

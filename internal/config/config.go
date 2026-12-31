@@ -92,8 +92,23 @@ type Config struct {
 	Output   Output             `yaml:"output"`
 	Tools    map[string]Tool    `yaml:"tools"`
 	Resolve  map[string]string  `yaml:"resolve"`
+	Scoring  Scoring            `yaml:"scoring"`
 	Profiles map[string]Profile `yaml:"-"`
 	Programs map[string]Program `yaml:"programs"`
+}
+
+// Scoring changes how endpoints are scored.
+type Scoring struct {
+	Weights map[string]int `yaml:"weights"` // replace built-in weights by name
+	Rules   []ScoreRule    `yaml:"rules"`
+}
+
+// ScoreRule gives points to endpoints whose address or parameters match.
+type ScoreRule struct {
+	Name    string `yaml:"name"`
+	Pattern string `yaml:"pattern"` // regular expression, in any case
+	Score   int    `yaml:"score"`   // may be negative
+	Tag     string `yaml:"tag"`
 }
 
 // Default returns the built-in configuration.

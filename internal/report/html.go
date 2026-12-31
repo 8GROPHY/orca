@@ -11,6 +11,7 @@ import (
 
 	"github.com/8GROPHY/orca/docs/assets"
 	"github.com/8GROPHY/orca/internal/analyze"
+	"github.com/8GROPHY/orca/internal/model"
 )
 
 //go:embed report.html.tmpl
@@ -32,6 +33,7 @@ func hash(s string) string {
 }
 
 var page = template.Must(template.New("report").Funcs(template.FuncMap{
+	"place": place,
 	"count": func(n int, one string) string { return count(n, one) },
 	"title": title,
 	// link returns the address to open for a URL, or nothing when it cannot be
@@ -111,6 +113,17 @@ type detailRow struct {
 	More          int
 }
 
+type topRow struct {
+	Endpoint
+	Why   string
+	Width string // of the bar for the score
+}
+
+type routeRow struct {
+	model.Route
+	Place string
+}
+
 type groupView struct {
 	groupDoc
 	Examples []Endpoint
@@ -135,6 +148,11 @@ type view struct {
 	Internal       []detailsView
 	InternalNotice string
 	Groups         []groupView
+	TopNotice      string
+	TopRows        []topRow
+	RouteNotice    string
+	RouteRows      []routeRow
+	RouteRest      string
 	Hosts          []hostDoc
 	HostRest       string
 	Patterns       []ruleDoc
@@ -151,7 +169,15 @@ const (
 func (d document) html(w io.Writer) error {
 	v := view{document: d, CSP: pageCSP, CSS: template.CSS(pageCSS), JS: template.JS(pageJS), //nolint:gosec // our own files
 		Emblem: template.URL("data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(assets.Emblem)), //nolint:gosec
-		Facts:  d.facts(), Patterns: d.Rules, InternalNotice: internalNotice}
+		Facts:  d.facts(), Patterns: d.Rules, InternalNotice: internalNotice, TopNotice: topNotice, RouteNotice: routeNotice}
+	for _, e := range d.Top {
+		v.TopRows = append(v.TopRows, topRow{Endpoint: e, Why: Why(e.Reasons), Width: percent(e.Score, 100)})
+	}
+	rows, rest := d.routeRows()
+	v.RouteRest = rest
+	for _, r := range rows {
+		v.RouteRows = append(v.RouteRows, routeRow{Route: r, Place: place(r.File, r.Line)})
+	}
 
 	groups := d.ranked()
 	most := 0

@@ -98,11 +98,10 @@ func TestIngestIsIdempotentAndOrderIndependent(t *testing.T) {
 	if a[0].FirstSeen.UnixMilli() != 5 || a[0].LastSeen.UnixMilli() != 50 {
 		t.Fatalf("seen range %v %v", a[0].FirstSeen, a[0].LastSeen)
 	}
-	if got := dump(t, s, j1.Seq, Filter{JavaScript: true}); len(got) != 1 {
-		t.Fatalf("js filter: %+v", got)
-	}
-	if got := dump(t, s, j1.Seq, Filter{Tool: "gospider"}); len(got) != 1 || len(got[0].Tools) != 3 {
-		t.Fatalf("tool filter must keep full provenance: %+v", got)
+	for f, n := range map[Filter]int{{Host: "example.com"}: 1, {Domain: "example.com"}: 2, {Host: "x.test"}: 0} {
+		if got := dump(t, s, j1.Seq, f); len(got) != n {
+			t.Fatalf("filter %+v: %+v", f, got)
+		}
 	}
 	st, err := s.Stats(t.Context(), j1.Seq)
 	if err != nil || st.UniqueURLs != 2 || st.MultiTool != 1 || st.URLsByTool["katana"] != 2 {

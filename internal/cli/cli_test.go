@@ -103,8 +103,25 @@ func TestStandaloneWorkflow(t *testing.T) {
 	if got := extensions(t, filepath.Join(exports, "example.com", rep.Run)); got != ".csv .txt" {
 		t.Errorf("export wrote %s", got)
 	}
-	if out, _ := run(0, "results", "tree", "--run", rep.Run); !strings.Contains(out, "└── a ?id") {
-		t.Errorf("tree:\n%s", out)
+	for args, want := range map[string]string{
+		"tree --run " + rep.Run: "└── a ?id",
+		"urls":                  "https://example.com/a?id=1\n",
+		"urls --program example.com --tool urlfinder": "https://example.com/a?id=1\n",
+		"urls --endpoints --min-score 13":             "https://example.com/a\n",
+		"top --limit 1":                               "+5 takes parameters: id",
+		"wordlist --kind params":                      "id\n",
+		"openapi":                                     `"/a": {`,
+		"--json top":                                  `"reasons": [`,
+		"--json urls --param id":                      `"registered_domain":"example.com"`,
+	} {
+		if out, _ := run(0, append([]string{"results"}, strings.Fields(args)...)...); !strings.Contains(out, want) {
+			t.Errorf("results %s:\n%s", args, out)
+		}
+	}
+	for _, args := range []string{"urls --tool orca", "urls --status 200", "wordlist --param nope", "routes"} {
+		if out, _ := run(0, append([]string{"results"}, strings.Fields(args)...)...); strings.Contains(out, "example.com") {
+			t.Errorf("results %s:\n%s", args, out)
+		}
 	}
 }
 
@@ -404,7 +421,15 @@ func TestUsageErrors(t *testing.T) {
 		{exitUsage, "jobs resume a b"},
 		{exitUsage, "program create"},
 		{exitUsage, "scope list"},
-		{exitUsage, "results tree"},
+		{exitUsage, "results tree --run x --program y"},
+		{exitUsage, "results urls --status 2x"},
+		{exitUsage, "results urls --group nope"},
+		{exitUsage, "results urls --match ("},
+		{exitUsage, "results routes --match ("},
+		{exitUsage, "results urls --tool nmap"},
+		{exitUsage, "results top --limit 0"},
+		{exitUsage, "results wordlist --kind bogus"},
+		{exitFailure, "results tree"},
 		{exitUsage, "version x"},
 		{exitUsage, "program create ../x"},
 		{exitUsage, "--log-level loud version"},
@@ -415,6 +440,7 @@ func TestUsageErrors(t *testing.T) {
 		{exitUsage, "scope add --program acme --include *.co.uk"},
 		{exitUsage, "recon --tools urlfinder --target co.uk --include-subdomains"},
 		{exitFailure, "audit --run nope"},
+		{exitFailure, "results urls --program nope"},
 		{exitUsage, "recon --tools urlfinder --target example.com --program acme --include-subdomains"},
 		{0, "version"},
 		{0, "--version"},

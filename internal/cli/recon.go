@@ -170,7 +170,7 @@ func (a *app) reconCmd() *cobra.Command {
 		rate                 float64
 		timeout              time.Duration
 		subdomains, headless bool
-		addToScope           bool
+		addToScope, probe    bool
 		of                   outputFlags
 	)
 	cmd := &cobra.Command{
@@ -186,9 +186,13 @@ you supplied. Other hosts that turn up are recorded, but never requested.
 Results are written as .txt files. Use --format to choose other formats; only
 the ones you name are written.
 
-With --report, ORCA also sorts the endpoints into groups such as authentication
-and administration, and looks for patterns that deserve a check by hand. It
-reads the pages that the crawlers open anyway and sends no extra requests.`,
+ORCA reads the pages and scripts that the crawlers open. It finds endpoints that
+only code, source maps, forms and API descriptions name, and scores every
+endpoint; "orca results top" shows where to look first.
+
+With --report, ORCA also writes a security report: endpoints sorted into groups
+such as authentication and administration, and patterns that deserve a check by
+hand.`,
 		Example: `  orca recon --input subdomains.txt --tree
   orca recon --input subdomains.txt --tree --format json
   orca recon --target example.com --format txt,json
@@ -233,6 +237,7 @@ reads the pages that the crawlers open anyway and sends no extra requests.`,
 			if set("workers") {
 				a.cfg.Workers = workers
 			}
+			p.ProbeURLs = probeURLs(p, probe, set("probe"))
 			if err := errors.Join(p.Validate(), a.cfg.Validate()); err != nil {
 				return &exitError{exitUsage, err}
 			}
@@ -290,11 +295,30 @@ reads the pages that the crawlers open anyway and sends no extra requests.`,
 	f.DurationVar(&timeout, "timeout", 0, "time limit of each tool execution, for example 10m")
 	f.IntVar(&workers, "workers", 0, "tool processes running at the same time")
 	f.BoolVar(&headless, "headless", false, "let Katana drive an installed Chrome")
+	f.BoolVar(&probe, "probe", false, fmt.Sprintf("also send one GET request to each endpoint that was found but not opened, at most %d per run (default from the profile: on in deep)", defaultProbeURLs))
 	f.BoolVar(&subdomains, "include-subdomains", false, "when creating a program or with --add-to-scope: also authorize all subdomains of the targets")
 	f.BoolVar(&addToScope, "add-to-scope", false, "authorize the targets in a program that already exists; its exclusions still win")
 	of.register(cmd, false)
 	of.registerNoExport(cmd)
 	return cmd
+}
+
+// defaultProbeURLs is what --probe means in a profile without a number.
+const defaultProbeURLs = 1000
+
+// probeURLs returns how many endpoints ORCA opens itself. A run with only
+// passive tools promises not to contact the target, so a profile alone does
+// not make it do that.
+func probeURLs(p config.Profile, probe, given bool) int {
+	switch {
+	case given && !probe:
+		return 0
+	case given && p.ProbeURLs == 0:
+		return defaultProbeURLs
+	case !given && !slices.ContainsFunc(p.Tools, adapter.IsActive):
+		return 0
+	}
+	return p.ProbeURLs
 }
 
 func (a *app) readTargets(path string) (ts []model.Target, err error) {
@@ -495,7 +519,8 @@ func (a *app) reportRejected(p model.Program, ts []model.Target, noExport bool, 
 }
 
 func (a *app) detect(ctx context.Context, tools []string) (engine.ToolRunner, error) {
-	r := engine.ToolRunner{}
+	own, _ := version()
+	r := engine.ToolRunner{adapter.Builtin: {Version: own}}
 	var errs []error
 	for _, name := range tools {
 		ad, err := adapter.Get(name)
@@ -591,6 +616,7 @@ func (a *app) runJob(ctx context.Context, s store.Store, e *engine.Engine, job m
 	}
 	rep.State = state
 	if !noExport {
+		opts.Scorer = a.scorer
 		var totals report.Totals
 		if rep.Output, totals, err = export.WriteReport(ctx, s, job, opts); err != nil {
 			runErr = errors.Join(runErr, fmt.Errorf("results are stored, but the export failed: %w", err))
@@ -660,6 +686,9 @@ func (a *app) printReport(r runReport) {
 		fmt.Fprintf(w, "    %-11s %d\n", tool, st.URLsByTool[tool])
 	}
 	fmt.Fprintf(w, "  Multi-tool    %d URLs found by more than one tool\n", st.MultiTool)
+	if st.Routes > 0 {
+		fmt.Fprintf(w, "  In code       %d endpoints named by scripts, forms and API descriptions\n", st.Routes)
+	}
 	blocked := 0
 	for _, n := range st.Blocked {
 		blocked += n
@@ -674,6 +703,9 @@ func (a *app) printReport(r runReport) {
 		fmt.Fprintf(w, "  Format        %s\n", strings.Join(r.Formats, ", "))
 	}
 	printLeads(w, r.Report, r.Leads, r.Details)
+	if st.UniqueURLs > 0 {
+		fmt.Fprintf(w, "Where to look first: orca results top --run %s\n", r.Run)
+	}
 	switch r.State {
 	case model.JobPaused:
 		fmt.Fprintf(w, "The run is incomplete. Continue it with: orca jobs resume %s\n", r.Run)

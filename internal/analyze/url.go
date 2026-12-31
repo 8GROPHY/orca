@@ -26,6 +26,22 @@ func (s GroupSet) IDs() []string {
 	return out
 }
 
+// Static reports whether the endpoint is a static file.
+func (s GroupSet) Static() bool { return s.Has(groupStatic) }
+
+// GroupByID returns the set that holds one group.
+func GroupByID(id string) (GroupSet, bool) {
+	for i, g := range Groups {
+		if g.ID == id {
+			return 1 << i, true
+		}
+	}
+	return 0, false
+}
+
+// Script reports whether the endpoint is a script.
+func (s GroupSet) Script() bool { return s.Has(groupScript) }
+
 // Hit is a rule that matched a URL.
 type Hit struct {
 	Rule *Rule
@@ -122,6 +138,9 @@ func area(path string, end int) string {
 }
 
 var idSegment = regexp.MustCompile(`^([0-9]+|[0-9a-fA-F]{16,}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$`)
+
+// IsID reports whether a path segment is a number or a hexadecimal ID.
+func IsID(segment string) bool { return idSegment.MatchString(segment) }
 
 // template replaces path segments that are numbers or hexadecimal IDs.
 func template(target string) string {

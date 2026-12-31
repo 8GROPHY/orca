@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/8GROPHY/orca/internal/config"
+	"github.com/8GROPHY/orca/internal/intel"
 	"github.com/8GROPHY/orca/internal/store"
 )
 
@@ -60,8 +61,9 @@ type app struct {
 	logLevel   string
 	json       bool
 
-	cfg config.Config
-	log *slog.Logger
+	cfg    config.Config
+	scorer *intel.Scorer
+	log    *slog.Logger
 
 	started bool // the command line was understood and a command began
 }
@@ -154,6 +156,9 @@ func (a *app) load(cmd *cobra.Command) error {
 	a.cfg = cfg
 	if err := a.cfg.Validate(); err != nil {
 		return &exitError{exitUsage, err}
+	}
+	if a.scorer, err = intel.NewScorer(cfg.Scoring); err != nil {
+		return &exitError{exitUsage, fmt.Errorf("config %s: %w", path, err)}
 	}
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(cfg.LogLevel)); err != nil {

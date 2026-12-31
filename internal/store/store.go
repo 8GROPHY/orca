@@ -18,13 +18,10 @@ var (
 	ErrLease    = errors.New("job lease lost")
 )
 
-// Filter selects URLs from a run. Empty fields match everything.
+// Filter selects hosts of a run. Empty fields match everything.
 type Filter struct {
-	Domain     string `json:"domain,omitempty"`
-	Host       string `json:"host,omitempty"`
-	Tool       string `json:"tool,omitempty"`
-	JavaScript bool   `json:"javascript,omitempty"`
-	Params     bool   `json:"parameterized,omitempty"`
+	Domain string `json:"domain,omitempty"` // registered domain
+	Host   string `json:"host,omitempty"`
 }
 
 // Store is the persistence boundary. All writes are idempotent or guarded by
@@ -96,11 +93,11 @@ type Store interface {
 	EachURL(ctx context.Context, jobSeq int64, f Filter, fn func(model.URLRecord) error) error
 	// ContentMatches lists the pages of a run whose content matched a pattern,
 	// in the order of EachURL. It includes pages that a crawler opened without
-	// reporting them. Only the domain and host of the filter apply.
+	// reporting them.
 	ContentMatches(ctx context.Context, jobSeq int64, f Filter) ([]model.PageMatches, error)
 	// Routes lists what was read from scripts, forms and API descriptions,
-	// ordered by host, target and method. Only the domain and host of the
-	// filter apply.
+	// ordered by host, target and method. The filter applies to the page and to
+	// the host of the route.
 	Routes(ctx context.Context, jobSeq int64, f Filter) ([]model.Route, error)
 	// CommonAnswers lists the successful responses that many endpoints of a
 	// host share.

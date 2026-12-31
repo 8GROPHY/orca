@@ -16,9 +16,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/8GROPHY/orca/internal/analyze"
 	"github.com/8GROPHY/orca/internal/config"
+	"github.com/8GROPHY/orca/internal/intel"
 	"github.com/8GROPHY/orca/internal/model"
 	"github.com/8GROPHY/orca/internal/report"
 	"github.com/8GROPHY/orca/internal/store"
@@ -35,7 +38,8 @@ type Options struct {
 	Formats        []string
 	Report         []string // formats of the security report; empty for none
 	ByTool         bool
-	Filter         store.Filter
+	Filter         intel.Filter
+	Scorer         *intel.Scorer // nil means the default weights
 	IncludeSecrets bool
 	Force          bool
 }
@@ -57,7 +61,7 @@ type manifest struct {
 	Layout        string           `json:"layout"`
 	Formats       []string         `json:"formats"`
 	Report        []string         `json:"report,omitempty"`
-	Filter        store.Filter     `json:"filter"`
+	Filter        intel.Filter     `json:"filter"`
 	Redacted      bool             `json:"redacted"`
 	Tools         []manifestTool   `json:"tools"`
 	Targets       []manifestTarget `json:"targets"`
@@ -240,9 +244,8 @@ type writer struct {
 	total             int64
 	trees             []treeRef
 
-	report  *report.Collector // nil without a report
-	matches []model.PageMatches
-	totals  report.Totals
+	report *report.Collector // nil without a report
+	totals report.Totals
 }
 
 func (w *writer) run(ctx context.Context, s store.Store, job model.Job) error {
@@ -255,18 +258,16 @@ func (w *writer) run(ctx context.Context, s store.Store, job model.Job) error {
 		return err
 	}
 	if len(w.o.Report) > 0 {
-		if err := w.startReport(ctx, s, job); err != nil {
+		if w.report, err = report.NewCollector(w.root, w.spool, w.o.Report, w.o.IncludeSecrets); err != nil {
 			return errors.Join(err, w.all.close())
 		}
 	}
-	err = s.EachURL(ctx, job.Seq, w.o.Filter, func(r model.URLRecord) error {
-		return errors.Join(w.analyze(r), w.add(r))
-	})
-	err = errors.Join(err, w.closeHost(), w.closeDomain(), w.all.close())
-	if err == nil && w.report != nil {
-		err = w.analyzeRest(nil)
+	in := intel.Reader{Store: s, Job: job, Filter: w.o.Filter, Scorer: w.o.Scorer}
+	err = in.Each(ctx, w.add, w.endpoint)
+	if err := errors.Join(err, w.closeHost(), w.closeDomain(), w.all.close()); err != nil {
+		return err
 	}
-	if err != nil {
+	if err := w.routes(ctx, s, job, allDir); err != nil {
 		return err
 	}
 	return w.writeTrees(job.Program+"/"+job.ID, allDir)
@@ -297,11 +298,9 @@ func (w *writer) add(r model.URLRecord) error {
 	d.Hosts[len(d.Hosts)-1].URLs++
 	w.tree.add(r.URL)
 	rec := newRecord(r, !w.o.IncludeSecrets)
-	for _, l := range []*level{w.all, w.domain, w.host} {
-		if l != nil {
-			if err := l.add(rec); err != nil {
-				return err
-			}
+	for _, l := range w.levels() {
+		if err := l.add(rec); err != nil {
+			return err
 		}
 	}
 	if w.o.Layout == config.LayoutTree && w.o.ByTool && slices.Contains(w.o.Formats, "txt") {
@@ -320,6 +319,65 @@ func (w *writer) add(r model.URLRecord) error {
 		}
 	}
 	return nil
+}
+
+// levels returns the open levels.
+func (w *writer) levels() []*level {
+	var out []*level
+	for _, l := range []*level{w.all, w.domain, w.host} {
+		if l != nil {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// endpoint adds an endpoint after the last of its URLs.
+func (w *writer) endpoint(e *intel.Endpoint) error {
+	if e.Reported {
+		rec := newEndpoint(e, !w.o.IncludeSecrets)
+		for _, l := range w.levels() {
+			if err := l.addEndpoint(rec); err != nil {
+				return err
+			}
+		}
+	}
+	if w.report == nil {
+		return nil
+	}
+	return w.report.Add(e)
+}
+
+var routeColumns = []string{"method", "target", "host", "params", "source", "file", "line", "found_on"}
+
+// routes writes what scripts, forms and API descriptions name. A filter for
+// URLs says nothing about routes, so they are left out then.
+func (w *writer) routes(ctx context.Context, s store.Store, job model.Job, dir string) error {
+	if w.o.Filter.ByURL() {
+		return nil
+	}
+	routes, err := s.Routes(ctx, job.Seq, w.o.Filter.Filter)
+	if err != nil {
+		return err
+	}
+	if w.report != nil {
+		w.report.AddRoutes(routes)
+	}
+	l, err := newList(dir, "routes", w.o.Formats, routeColumns)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, r := range routes {
+		if !w.o.IncludeSecrets {
+			r.Target, r.Page = analyze.Display(r.Target), analyze.Display(r.Page)
+		}
+		// The same route on several pages is one line of text.
+		errs = append(errs, l.add(r, "", strings.TrimSpace(r.Method+" "+r.Target), func() []string {
+			return []string{r.Method, r.Target, r.Host, strings.Join(r.Params, " "), r.Source, r.File, strconv.Itoa(r.Line), r.Page}
+		}))
+	}
+	return errors.Join(append(errs, l.close())...)
 }
 
 func (w *writer) openDomain(name string) (err error) {

@@ -563,10 +563,6 @@ func (s *SQLite) EachURL(ctx context.Context, jobSeq int64, f Filter, fn func(mo
 	if f.Host != "" {
 		where, args = where+" AND u.host=?", append(args, f.Host)
 	}
-	if f.Tool != "" {
-		where += " AND EXISTS (SELECT 1 FROM discoveries x WHERE x.job=d.job AND x.url_id=d.url_id AND x.tool=?)"
-		args = append(args, f.Tool)
-	}
 	rows, err := s.r.QueryContext(ctx, `SELECT u.id, u.normalized, u.registered_domain, u.first_seen, d.tool, d.source, d.original, d.parent, d.first_seen, d.last_seen,
 		`+observedColumn+`
 		FROM discoveries d JOIN urls u ON u.id=d.url_id
@@ -579,7 +575,7 @@ func (s *SQLite) EachURL(ctx context.Context, jobSeq int64, f Filter, fn func(mo
 	var cur model.URLRecord
 	curID := int64(-1)
 	emit := func() error {
-		if curID < 0 || (f.JavaScript && !cur.URL.IsJavaScript()) || (f.Params && len(cur.URL.ParamNames()) == 0) {
+		if curID < 0 {
 			return nil
 		}
 		return fn(cur)

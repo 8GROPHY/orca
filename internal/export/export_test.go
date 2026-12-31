@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/8GROPHY/orca/internal/intel"
 	"github.com/8GROPHY/orca/internal/model"
 	"github.com/8GROPHY/orca/internal/store"
 	"github.com/8GROPHY/orca/internal/urlx"
@@ -124,7 +125,7 @@ func TestTreeLayout(t *testing.T) {
 		t.Errorf("tree:\n%s", got)
 	}
 	var out bytes.Buffer
-	if err := Tree(t.Context(), s, j, store.Filter{}, false, &out); err != nil || out.String() != want {
+	if err := Tree(t.Context(), &intel.Reader{Store: s, Job: j}, false, &out); err != nil || out.String() != want {
 		t.Errorf("results tree differs: %v\n%s", err, out.String())
 	}
 	var root jsonNode
@@ -228,10 +229,10 @@ func TestOverwriteRules(t *testing.T) {
 func TestOnlyRequestedFormats(t *testing.T) {
 	s, j := dataset(t, model.JobCompleted, "https://example.com/app.js katana,gospider", "https://api.example.com/v1?id=1&token=abc urlfinder")
 	level := map[string][]string{
-		"txt":   {"urls.txt", "urls.tree.txt", "javascript.txt", "parameterized.txt"},
+		"txt":   {"urls.txt", "priority.txt", "urls.tree.txt", "javascript.txt", "parameterized.txt"},
 		"json":  {"urls.json", "urls.tree.json", "endpoints.json"},
 		"jsonl": {"urls.jsonl", "endpoints.jsonl"},
-		"csv":   {"urls.csv"},
+		"csv":   {"urls.csv", "endpoints.csv"},
 	}
 	run := map[string][]string{
 		"txt":   {"summary.txt", "hosts.txt", "out-of-scope.txt"},
@@ -256,6 +257,11 @@ func TestOnlyRequestedFormats(t *testing.T) {
 			for _, f := range selected {
 				want = append(want, run[f]...)
 				dirs := []string{""}
+				routes := "routes." + f
+				if layout == "tree" {
+					routes = "_all/" + routes
+				}
+				want = append(want, routes)
 				if layout == "tree" {
 					dirs = []string{"_all/", "example.com/_all/", "example.com/example.com/", "example.com/api.example.com/"}
 				}
@@ -340,10 +346,10 @@ func TestSafeNames(t *testing.T) {
 func TestFiltersAndTraps(t *testing.T) {
 	s, j := dataset(t, model.JobCompleted, "https://a.example.com/x.js gospider", "https://b.example.com/y?q=1 katana", "https://b.example.com/"+strings.Repeat("a/", 3000)+" katana")
 	for name, c := range map[string]struct {
-		f    store.Filter
+		f    intel.Filter
 		want int
-	}{"tool": {store.Filter{Tool: "gospider"}, 1}, "host": {store.Filter{Host: "b.example.com"}, 2}, "js": {store.Filter{JavaScript: true}, 1},
-		"params": {store.Filter{Params: true}, 1}, "domain": {store.Filter{Domain: "example.com"}, 3}, "none": {store.Filter{Domain: "x.y"}, 0}} {
+	}{"tool": {intel.Filter{Tool: "gospider"}, 1}, "host": {intel.Filter{Filter: store.Filter{Host: "b.example.com"}}, 2}, "js": {intel.Filter{JavaScript: true}, 1},
+		"params": {intel.Filter{Params: true}, 1}, "domain": {intel.Filter{Filter: store.Filter{Domain: "example.com"}}, 3}, "none": {intel.Filter{Filter: store.Filter{Domain: "x.y"}}, 0}} {
 		dir, err := Write(t.Context(), s, j, Options{Dir: t.TempDir(), Layout: "tree", Filter: c.f, Formats: Formats})
 		if err != nil {
 			t.Fatal(err)

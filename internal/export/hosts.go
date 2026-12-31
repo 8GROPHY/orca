@@ -94,16 +94,23 @@ func Hosts(ctx context.Context, s store.Store, job model.Job) ([]Host, error) {
 
 // hostStatus derives a host's status from its tasks. Passive tools count only
 // when no crawler was planned, because an archive says nothing about the host.
+// The pages that ORCA opened itself count only then, too: they are extras.
 func hostStatus(tasks []model.Task) (status, detail string) {
-	var active, passive []model.Task
+	var active, own, passive []model.Task
 	for _, t := range tasks {
-		if a, err := adapter.Get(t.Tool); err == nil && a.Mode() == adapter.Passive {
+		switch a, err := adapter.Get(t.Tool); {
+		case t.Tool == adapter.Builtin:
+			own = append(own, t)
+		case err == nil && a.Mode() == adapter.Passive:
 			passive = append(passive, t)
-		} else {
+		default:
 			active = append(active, t)
 		}
 	}
 	done := HostCrawled
+	if len(active) == 0 {
+		active = own
+	}
 	if len(active) == 0 {
 		active, done = passive, HostArchives
 	}

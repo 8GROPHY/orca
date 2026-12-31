@@ -7,7 +7,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,8 +14,8 @@ import (
 	"strings"
 
 	"github.com/8GROPHY/orca/internal/analyze"
+	"github.com/8GROPHY/orca/internal/intel"
 	"github.com/8GROPHY/orca/internal/model"
-	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 // Formats a report can be written in.
@@ -28,6 +27,7 @@ const (
 	maxLeads         = 2000 // per rule
 	maxGroupExamples = 50
 	maxNames         = 50 // parameter names per endpoint
+	maxTop           = 25 // endpoints to look at first
 )
 
 // Lead is one thing to check by hand.
@@ -36,6 +36,7 @@ type Lead struct {
 	Target    string           `json:"target"`
 	Host      string           `json:"host"`
 	Evidence  string           `json:"evidence,omitempty"`
+	File      string           `json:"file,omitempty"` // original source in a source map
 	Line      int              `json:"line,omitempty"`
 	Endpoints int              `json:"endpoints"` // that led to it
 	Statuses  []int            `json:"observed_statuses"`
@@ -48,12 +49,16 @@ type Endpoint struct {
 	Endpoint string           `json:"endpoint"`
 	Host     string           `json:"host"`
 	Path     string           `json:"path"`
+	Title    string           `json:"title,omitempty"`
 	Groups   []string         `json:"groups"`
 	Priority analyze.Priority `json:"priority"`
+	Score    int              `json:"score"`
+	Reasons  []intel.Factor   `json:"reasons"`
 	Rules    []string         `json:"rules"`
 	Params   []string         `json:"params"`
 	Variants int              `json:"url_variants"`
 	Statuses []int            `json:"observed_statuses"`
+	Methods  []string         `json:"code_methods"` // that code uses
 	Sources  []string         `json:"sources"`
 	Found    []Found          `json:"found"` // in the content of its responses
 }
@@ -62,6 +67,7 @@ type Endpoint struct {
 type Found struct {
 	Rule  string `json:"rule"`
 	Value string `json:"value"`
+	File  string `json:"file,omitempty"`
 	Line  int    `json:"line"`
 }
 
@@ -83,8 +89,7 @@ const (
 	answers
 )
 
-// Collector analyzes URLs one by one. They must come in the order of the
-// store, so that the variants of an endpoint follow each other.
+// Collector takes the endpoints of a run one by one.
 type Collector struct {
 	formats []string
 	secrets bool
@@ -93,38 +98,28 @@ type Collector struct {
 	truncated map[string]bool             // rules with more than maxLeads
 	hosts     map[string]*host
 	groups    []int
-	examples  [][]Endpoint // the most interesting endpoints of each group
+	examples  []intel.Top[Endpoint] // of each group
+	top       intel.Top[Endpoint]
+	routes    []model.Route
 	answers   [answers]int
 	content   [model.ContentRead + 1]int // responses by how much was read
 	urls      int
 	endpoints int
 
-	cur     *current
 	csvFile *os.File
 	csv     *csv.Writer
 	spool   *os.File // endpoints as JSON, one per line
 	spoolW  *bufio.Writer
 }
 
-// current is the endpoint that is being put together.
-type current struct {
-	key       string
-	url       urlx.URL
-	set       analyze.GroupSet
-	hits      map[string]analyze.Hit
-	hitLines  map[string]int
-	params    map[string]bool
-	statuses  map[int]bool
-	sources   map[string]bool
-	variants  int
-	statusHit bool
-}
-
 // NewCollector starts a report. The CSV report grows in root while URLs are
 // added, and spool holds temporary data.
 func NewCollector(root, spool string, formats []string, includeSecrets bool) (*Collector, error) {
 	c := &Collector{formats: formats, secrets: includeSecrets, leads: map[string]map[string]*Lead{}, truncated: map[string]bool{},
-		hosts: map[string]*host{}, groups: make([]int, len(analyze.Groups)), examples: make([][]Endpoint, len(analyze.Groups))}
+		hosts: map[string]*host{}, groups: make([]int, len(analyze.Groups)), examples: make([]intel.Top[Endpoint], len(analyze.Groups)), top: intel.Top[Endpoint]{Limit: maxTop}}
+	for i := range c.examples {
+		c.examples[i].Limit = maxGroupExamples
+	}
 	var err error
 	if slices.Contains(formats, "json") {
 		if c.spool, err = create(filepath.Join(spool, "report-endpoints")); err != nil {
@@ -137,7 +132,7 @@ func NewCollector(root, spool string, formats []string, includeSecrets bool) (*C
 			return nil, errors.Join(err, c.Close())
 		}
 		c.csv = csv.NewWriter(c.csvFile)
-		if err := c.csv.Write([]string{"endpoint", "host", "path", "groups", "priority", "rules", "params", "url_variants", "observed_statuses", "sources", "found"}); err != nil {
+		if err := c.csv.Write([]string{"endpoint", "host", "path", "groups", "priority", "score", "reasons", "rules", "params", "url_variants", "observed_statuses", "sources", "found"}); err != nil {
 			return nil, errors.Join(err, c.Close())
 		}
 	}
@@ -160,61 +155,6 @@ func (c *Collector) Close() error {
 	return errors.Join(errs...)
 }
 
-// Add analyzes a URL and the patterns that were found in its content.
-func (c *Collector) Add(r model.URLRecord, matches []model.ContentMatch) error {
-	u := r.URL
-	key := u.Origin() + u.Path
-	if c.cur == nil || c.cur.key != key {
-		if err := c.flush(); err != nil {
-			return err
-		}
-		c.cur = &current{key: key, url: u, hits: map[string]analyze.Hit{}, hitLines: map[string]int{}, params: map[string]bool{}, statuses: map[int]bool{}, sources: map[string]bool{}}
-		set, hits := analyze.Path(u, r.RegisteredDomain)
-		c.cur.set = set
-		for _, h := range hits {
-			c.cur.add(h, 0)
-		}
-	}
-	c.urls++
-	c.cur.variants++
-	for _, h := range analyze.Query(r) {
-		c.cur.add(h, 0)
-	}
-	for _, m := range matches {
-		if h, ok := analyze.ContentHit(u, m); ok {
-			c.cur.add(h, m.Line)
-		}
-	}
-	for _, o := range r.Observed {
-		c.cur.statuses[o.Status] = true
-		if o.Method != "HEAD" {
-			c.content[o.Content]++
-		}
-		if o.Status == 500 && !c.cur.statusHit {
-			c.cur.statusHit = true
-			c.cur.add(analyze.ServerError(u), 0)
-		}
-	}
-	for _, p := range u.ParamNames() {
-		if len(c.cur.params) < maxNames {
-			c.cur.params[c.name(p)] = true
-		}
-	}
-	for _, t := range r.Tools {
-		c.cur.sources[t] = true
-	}
-	return nil
-}
-
-// add keeps the first hit of every lead, so its example does not depend on
-// anything but the order of the URLs.
-func (cur *current) add(h analyze.Hit, line int) {
-	k := h.Rule.ID + " " + h.Key
-	if _, ok := cur.hits[k]; !ok {
-		cur.hits[k], cur.hitLines[k] = h, line
-	}
-}
-
 func (c *Collector) show(url string) string {
 	if c.secrets {
 		return url
@@ -231,44 +171,49 @@ func (c *Collector) name(s string) string {
 	return analyze.Hide(s)
 }
 
-func (c *Collector) flush() error {
-	cur := c.cur
-	if cur == nil {
-		return nil
+// Add adds an endpoint. They must come in the order of the store.
+func (c *Collector) Add(in *intel.Endpoint) error {
+	address := c.show(in.Key)
+	e := Endpoint{Endpoint: address, Host: in.URL.Host, Path: strings.TrimPrefix(address, in.URL.Origin()), Title: c.name(in.Title), Groups: in.Groups.IDs(),
+		Priority: in.Priority(), Score: in.Score, Reasons: []intel.Factor{}, Rules: []string{}, Params: []string{}, Variants: in.Variants,
+		Statuses: append([]int{}, in.Statuses...), Methods: append([]string{}, in.NamedMethods...), Sources: append([]string{}, in.Sources...), Found: []Found{}}
+	for _, f := range in.Factors {
+		f.Why = c.name(f.Why)
+		e.Reasons = append(e.Reasons, f)
 	}
-	c.cur = nil
-	statuses := slices.Sorted(maps.Keys(cur.statuses))
-	gone := analyze.NotFound(statuses)
-	e := Endpoint{Endpoint: c.show(cur.key), Host: cur.url.Host, Path: strings.TrimPrefix(c.show(cur.key), cur.url.Origin()), Groups: cur.set.IDs(),
-		Rules: []string{}, Params: append([]string{}, slices.Sorted(maps.Keys(cur.params))...), Variants: cur.variants,
-		Statuses: append([]int{}, statuses...), Sources: append([]string{}, slices.Sorted(maps.Keys(cur.sources))...), Found: []Found{}}
-	for _, k := range slices.Sorted(maps.Keys(cur.hits)) {
-		h := cur.hits[k]
-		c.lead(h, cur.hitLines[k], cur.url.Host, statuses)
-		e.Priority = max(e.Priority, h.Rule.PriorityFor(gone))
+	for _, p := range in.Params[:min(len(in.Params), maxNames)] {
+		e.Params = append(e.Params, c.name(p))
+	}
+	for _, h := range in.Hits {
+		c.lead(h, in.URL.Host, in.Statuses)
 		if !slices.Contains(e.Rules, h.Rule.ID) {
 			e.Rules = append(e.Rules, h.Rule.ID)
 		}
 		if h.Rule.Where == analyze.InContent {
-			e.Found = append(e.Found, Found{Rule: h.Rule.ID, Value: h.Evidence, Line: cur.hitLines[k]})
+			e.Found = append(e.Found, Found{Rule: h.Rule.ID, Value: h.Evidence, File: h.File, Line: h.Line})
 		}
 	}
 
+	c.urls += in.Variants
 	c.endpoints++
-	c.answers[answer(statuses)]++
-	h := c.hosts[cur.url.Host]
+	c.answers[answer(in.Statuses)]++
+	for i, n := range in.Read {
+		c.content[i] += n
+	}
+	h := c.hosts[in.URL.Host]
 	if h == nil {
-		h = &host{Name: cur.url.Host, Groups: make([]int, len(analyze.Groups))}
-		c.hosts[cur.url.Host] = h
+		h = &host{Name: in.URL.Host, Groups: make([]int, len(analyze.Groups))}
+		c.hosts[in.URL.Host] = h
 	}
 	h.Endpoints++
 	for i := range analyze.Groups {
-		if cur.set.Has(i) {
+		if in.Groups.Has(i) {
 			c.groups[i]++
 			h.Groups[i]++
-			c.example(i, e)
+			c.examples[i].Add(e.Score+1, e.Endpoint, e) // also those without any points
 		}
 	}
+	c.top.Add(e.Score, e.Endpoint, e)
 	if c.spoolW != nil {
 		b, err := marshal(e)
 		if err != nil {
@@ -283,14 +228,36 @@ func (c *Collector) flush() error {
 		for _, f := range e.Found {
 			found = append(found, f.Rule+": "+f.Value)
 		}
-		return c.csv.Write(Row(e.Endpoint, e.Host, e.Path, strings.Join(e.Groups, " "), e.Priority.String(), strings.Join(e.Rules, " "),
-			strings.Join(e.Params, " "), strconv.Itoa(e.Variants), joinInts(e.Statuses, " "), strings.Join(e.Sources, " "), strings.Join(found, "; ")))
+		return c.csv.Write(Row(e.Endpoint, e.Host, e.Path, strings.Join(e.Groups, " "), e.Priority.String(), strconv.Itoa(e.Score), Why(e.Reasons),
+			strings.Join(e.Rules, " "), strings.Join(e.Params, " "), strconv.Itoa(e.Variants), joinInts(e.Statuses, " "), strings.Join(e.Sources, " "), strings.Join(found, "; ")))
 	}
 	return nil
 }
 
+// Why joins the reasons for a score.
+func Why(factors []intel.Factor) string {
+	var out []string
+	for _, f := range factors {
+		out = append(out, f.Why)
+	}
+	return strings.Join(out, "; ")
+}
+
+// AddRoutes adds what code, forms and API descriptions name.
+func (c *Collector) AddRoutes(routes []model.Route) {
+	for _, r := range routes {
+		r.Target, r.Page = c.show(r.Target), c.show(r.Page)
+		params := []string{}
+		for _, p := range r.Params {
+			params = append(params, c.name(p))
+		}
+		r.Params = params
+		c.routes = append(c.routes, r)
+	}
+}
+
 // lead counts an endpoint towards a lead.
-func (c *Collector) lead(h analyze.Hit, line int, hostName string, statuses []int) {
+func (c *Collector) lead(h intel.Hit, hostName string, statuses []int) {
 	id := h.Rule.ID
 	if c.leads[id] == nil {
 		c.leads[id] = map[string]*Lead{}
@@ -301,7 +268,7 @@ func (c *Collector) lead(h analyze.Hit, line int, hostName string, statuses []in
 			c.truncated[id] = true
 			return
 		}
-		l = &Lead{Target: c.show(h.Target), Host: hostName, Evidence: c.name(h.Evidence), Line: line, Statuses: []int{}}
+		l = &Lead{Target: c.show(h.Target), Host: hostName, Evidence: c.name(h.Evidence), File: h.File, Line: h.Line, Statuses: []int{}}
 		c.leads[id][h.Key] = l
 	}
 	l.Endpoints++
@@ -311,21 +278,6 @@ func (c *Collector) lead(h analyze.Hit, line int, hostName string, statuses []in
 			l.Statuses = slices.Insert(l.Statuses, i, s)
 		}
 	}
-}
-
-// example keeps the endpoints with the highest priority, and the first ones
-// among equals.
-func (c *Collector) example(group int, e Endpoint) {
-	list := c.examples[group]
-	i := len(list)
-	for i > 0 && list[i-1].Priority < e.Priority {
-		i--
-	}
-	if i >= maxGroupExamples {
-		return
-	}
-	list = slices.Insert(list, i, e)
-	c.examples[group] = list[:min(len(list), maxGroupExamples)]
 }
 
 func answer(statuses []int) int {
