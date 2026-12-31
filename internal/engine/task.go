@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/8GROPHY/orca/internal/adapter"
+	"github.com/8GROPHY/orca/internal/analyze"
 	"github.com/8GROPHY/orca/internal/model"
 	"github.com/8GROPHY/orca/internal/proxy"
 	"github.com/8GROPHY/orca/internal/urlx"
@@ -251,8 +252,12 @@ func (s *sink) active() bool {
 }
 
 func (s *sink) hooks() proxy.Hooks {
+	var content func(proxy.Content)
+	if s.x.content {
+		content = s.content
+	}
 	return proxy.Hooks{
-		OnlyNew: s.onlyNew,
+		OnlyNew: s.onlyNew, Content: content,
 		Request: func() { s.mu.Lock(); s.requests++; s.mu.Unlock() },
 		Observe: func(o model.Observation) {
 			s.mu.Lock()
@@ -279,6 +284,16 @@ func (s *sink) hooks() proxy.Hooks {
 			}
 		},
 	}
+}
+
+// content reads a response for patterns. Only shortened evidence is kept, never
+// the response itself.
+func (s *sink) content(c proxy.Content) {
+	state, matches := analyze.Content(c.Body, c.Type, c.Encoding, c.Truncated)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.batch.Contents = append(s.batch.Contents, model.Content{URL: c.URL, Method: c.Method, Status: c.Status, State: state, Matches: matches})
+	_ = s.maybeFlush() // the error is kept and returned by flush
 }
 
 func (s *sink) maybeFlush() error {

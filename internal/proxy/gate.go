@@ -196,10 +196,23 @@ type Hooks struct {
 	Observe  func(model.Observation)
 	Redirect func(from, to urlx.URL)
 	Blocked  func(kind, rawURL, detail string)
+	// Content, when not nil, receives a copy of every body that a tool reads
+	// through the proxy, once the tool has it. It causes no extra request.
+	Content func(Content)
 	// OnlyNew, when not nil, answers requests for pages the run has already
 	// opened with an empty 204, except for the listed URLs. Such answers do not
 	// come from the target and are never observed or counted.
 	OnlyNew map[string]bool
+}
+
+// Content is the body of one response as the target sent it.
+type Content struct {
+	URL            urlx.URL
+	Method         string
+	Status         int
+	Type, Encoding string // of the Content-Type and Content-Encoding headers
+	Body           []byte
+	Truncated      bool // Body stops before the end
 }
 
 func (g *Gate) wasOpened(u urlx.URL) bool {

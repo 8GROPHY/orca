@@ -14,6 +14,7 @@ import (
 	"github.com/8GROPHY/orca/internal/engine"
 	"github.com/8GROPHY/orca/internal/export"
 	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/report"
 	"github.com/8GROPHY/orca/internal/store"
 	"github.com/8GROPHY/orca/internal/urlx"
 )
@@ -120,7 +121,8 @@ func (a *app) jobsCmd() *cobra.Command {
 		Long: `Continue an interrupted run or retry failed tasks.
 
 Without --format, the results keep the formats that the run already has in the
-output directory, or are written as .txt files when there are none.`,
+output directory, or are written as .txt files when there are none. A run with
+a security report keeps that too.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			opts, err := of.options(a.cfg)
@@ -132,10 +134,12 @@ output directory, or are written as .txt files when there are none.`,
 				if err != nil {
 					return err
 				}
-				if len(of.formats) == 0 {
-					if earlier := export.EarlierFormats(opts.Dir, j); len(earlier) > 0 {
-						opts.Formats = earlier
-					}
+				formats, reportFormats := export.EarlierFormats(opts.Dir, j)
+				if len(of.formats.names) == 0 && len(formats) > 0 {
+					opts.Formats = formats
+				}
+				if len(opts.Report) == 0 && !of.noExport {
+					opts.Report = reportFormats
 				}
 				tasks, err := s.Tasks(ctx, j.Seq)
 				if err != nil {
@@ -151,7 +155,9 @@ output directory, or are written as .txt files when there are none.`,
 				if err != nil {
 					return &exitError{exitUsage, err}
 				}
-				return a.runJob(ctx, s, a.engine(s, runner), j, opts, of.noExport)
+				e := a.engine(s, runner)
+				e.ReadContent = len(opts.Report) > 0
+				return a.runJob(ctx, s, e, j, opts, of.noExport)
 			})
 		},
 	}
@@ -198,7 +204,8 @@ func (a *app) resultsCmd() *cobra.Command {
 	exp := &cobra.Command{
 		Use: "export", Short: "Write a run's results from storage", Args: outputArgs,
 		Example: `  orca results export --run RUN_ID --format json --output-dir ./exports
-  orca results export --run RUN_ID --format txt,csv --parameterized --output-dir ./parameters`,
+  orca results export --run RUN_ID --format txt,csv --parameterized --output-dir ./parameters
+  orca results export --run RUN_ID --report --output-dir ./report`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts, err := of.options(a.cfg)
 			if err != nil {
@@ -213,13 +220,23 @@ func (a *app) resultsCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				dir, err := export.Write(cmd.Context(), s, j, opts)
+				dir, totals, err := export.WriteReport(cmd.Context(), s, j, opts)
 				if err != nil {
 					return err
 				}
-				if a.json {
-					return a.printJSON(map[string]string{"run": j.ID, "output": dir})
+				files, leads := export.ReportFiles(dir, opts.Report), &totals.Leads
+				if len(files) == 0 {
+					leads = nil
 				}
+				if a.json {
+					return a.printJSON(struct {
+						Run    string         `json:"run"`
+						Output string         `json:"output"`
+						Report []string       `json:"report,omitempty"`
+						Leads  *report.Counts `json:"leads,omitempty"`
+					}{j.ID, dir, files, leads})
+				}
+				printLeads(a.err, files, leads) // standard output stays the directory alone
 				_, err = fmt.Fprintln(a.out, dir)
 				return err
 			})

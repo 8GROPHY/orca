@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+
+	"github.com/8GROPHY/orca/internal/report"
 )
 
 // Names used by the layout itself, and device names that Windows reserves.
@@ -13,6 +15,9 @@ var reservedNames = func() map[string]bool {
 		for _, f := range Formats {
 			names[name+"."+f] = true
 		}
+	}
+	for _, f := range report.Formats { // report.md could also be a domain
+		names["report."+f] = true
 	}
 	return names
 }()

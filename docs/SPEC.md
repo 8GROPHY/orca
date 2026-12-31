@@ -2,7 +2,7 @@
 
 ORCA is one Go binary that runs Katana, GoSpider and URLFinder inside a scope-enforcing sandbox, stores every discovery once with full provenance, and exports the result as a flat or tree-shaped dataset. Phase 1 needs one machine and no services. Phase 2 adds remote workers behind the same task model.
 
-Status: Phases 0 and 1 are done. Items marked **[P1]** are implemented; **[P2]** to **[P5]** are designed here and not built.
+Status: Phases 0 and 1 are done, and the security report (section 13) is the first part of Phase 3. Items marked **[P1]** are implemented; **[P2]** to **[P5]** are designed here and not built.
 
 ## 1. Requirements analysis
 
@@ -80,6 +80,8 @@ Distributed mode **[P2]** splits this at the task boundary. The coordinator owns
 | `internal/proxy` | Scope-enforcing forward proxy |
 | `internal/engine` | Job lifecycle, worker pool, retries, host expansion |
 | `internal/store` | Storage interface and SQLite implementation |
+| `internal/analyze` | Endpoint groups, and the patterns of the security report for URLs and content |
+| `internal/report` | The security report: totals, leads, and the HTML, Markdown, JSON and CSV writers |
 | `internal/export` | Flat and tree layouts, formats, path trees |
 | `internal/model` | Shared types with no dependencies |
 
@@ -97,12 +99,13 @@ Dependencies point one way: `cli` to `engine` and `export`, those to the `store`
 | ReconTask | job + tool + seed | State, attempts, timestamps, statistics, error |
 | URLRecord | program + normalized URL | Parsed components, first and last seen |
 | DiscoveryEvent | job + URL + tool + source + original URL | Provenance, including parent URL |
-| Observation | job + URL + method + status | Only from real responses |
+| Observation | job + URL + method + status | Only from real responses. Says how much of the content was read for the report |
+| ContentMatch | job + URL + rule + evidence | Line, count and a short extract. Never the content or a complete credential |
 | OutOfScope | job + URL + tool | Informational; never scheduled |
 | AuditEvent | sequence | Scope changes, job transitions, blocked requests |
-| Worker **[P2]**, EndpointClassification **[P3]** | | Not created in Phase 1 |
+| Worker **[P2]** | | Not created in Phase 1 |
 
-Endpoints are derived at export time by grouping on scheme, host, port and path. They become a stored entity in Phase 3, when classifications need something to attach to.
+Endpoints are derived at export time by grouping on scheme, host, port and path. Their groups and leads (section 13) are derived too, so better URL patterns also apply to old runs. They become a stored entity when something needs to be attached to them, such as a review status **[P3]**.
 
 ## 5. URL normalization and deduplication
 
@@ -159,6 +162,7 @@ Every active tool runs with its proxy flag and the proxy environment variables p
 4. Applies the global and per-host rate limits and the per-host request budget, shared by all tasks in the run.
 5. Adds program headers, such as a required bug bounty header, so they never appear in process arguments.
 6. Records method, status and content type of the real response.
+7. When the run writes a security report, keeps a copy of the first 4 MiB of each body while it passes it on, and searches it (section 13). This causes no extra request.
 
 Refused requests are dropped, counted and audited. The connection is closed without an answer, so a tool cannot report an ORCA error page as the target's response.
 
@@ -266,7 +270,7 @@ Precedence, lowest to highest: built-in defaults, config file, `ORCA_*` environm
 | `orca coordinator start`, `worker start`, `workers list` | **[P2]** |
 | `orca results diff` | **[P4]** |
 
-Every command accepts `--json`, which prints its own output as JSON. Result files are chosen with `--format` (section 12). Exit codes: 0 success, 1 failure, 2 usage or configuration error, 3 partially completed, 4 target refused by scope, 130 interrupted.
+Every command accepts `--json`, which prints its own output as JSON. Result files are chosen with `--format` (section 12), and the security report with `--report` and `--report-format` (section 13). Exit codes: 0 success, 1 failure, 2 usage or configuration error, 3 partially completed, 4 target refused by scope, 130 interrupted.
 
 ## 12. Output layout
 
@@ -291,7 +295,7 @@ results/<program>/<run>/
 | `jsonl` | `urls.jsonl` `endpoints.jsonl` | `hosts.jsonl` `out-of-scope.jsonl` |
 | `csv` | `urls.csv` | `hosts.csv` `out-of-scope.csv` |
 
-- **Only what was asked for:** every file has the extension of a selected format. The one exception is `.orca-run`, a marker with the run ID, state and formats. It lets ORCA recognize its own directories, and lets `jobs resume` keep a run's formats.
+- **Only what was asked for:** every file has the extension of a selected format. The exceptions are the security report, which has its own option, and `.orca-run`, a marker with the run ID, state and formats. It lets ORCA recognize its own directories, and lets `jobs resume` keep a run's formats.
 - **Accounted for:** the `hosts` file has one entry for every target host, with its outcome, the reason if it was not crawled, and its number of URLs.
 - **Deterministic:** the store is read in a total order, and output contains no export timestamp. Exporting the same run twice gives identical bytes.
 - **Atomic:** files are built in a staging directory that is renamed into place. An existing run directory is never replaced without `--force`.
@@ -299,7 +303,35 @@ results/<program>/<run>/
 - **Honest:** `summary.txt`, `summary.json` and `.orca-run` carry the job state and mark interrupted runs. `manifest.json` adds the settings, the targets and a SHA-256 for each file.
 - **Redacted:** passwords in URLs and values of sensitive parameters are replaced by `REDACTED` unless `--include-secrets` is given.
 
-## 13. Security model
+## 13. Security report
+
+`--report` writes an analysis of a run beside its results. Nothing is analyzed or written without it.
+
+```
+responses -> scope proxy --copy--> content patterns -> content_matches
+                                                             |
+URLs of the run (store order) -> groups, URL patterns ---> endpoints -> leads -> html, md, json, csv
+```
+
+| Term | Meaning |
+|---|---|
+| Group | A kind of endpoint: Authentication, Admin, Management, API, User accounts, Payments and orders, Files and transfers, Sensitive files, JavaScript, Static files, Other. An endpoint can be in several |
+| Rule | One pattern, with the text it applies to (path, query, content or status), a priority, the reason and a way to check it |
+| Lead | One thing to check by hand: a URL, or a folder or host for rules about whole areas. URLs that differ only in numbers give one lead |
+| Priority | What to look at first: high, medium or low. It is not a severity |
+
+Decisions:
+
+- **No unsupported claims.** Every report says that leads are untested. ORCA never opens a lead again, changes a parameter or uses a credential.
+- **Few, useful patterns.** 32 rules and 11 groups that a researcher would check, not every possible name. The words of the registered domain are ignored, so `payments.example` does not make every URL a payment.
+- **Repeatable.** Patterns use only syntax that Go and `grep -E` read the same way. The report prints the `grep` command of every rule, and a test compares both.
+- **Seen, not assumed.** Leads show the status codes of real responses. Pages that answered only with 404 or 410 drop to low priority, unless the match is a credential. A coverage section lists what was not requested, not readable or not crawled.
+- **Content without extra requests.** The proxy already terminates TLS for the scope check, so it can search what the crawlers receive. Patterns run only near fixed texts, which keeps this at tens of megabytes per second and core. gzip and deflate are decoded; Brotli and Zstandard are counted as unreadable.
+- **Nothing to steal.** Credentials are shortened before they are stored, and URLs are redacted like all exports. Text from websites is escaped for each format, including spreadsheet formulas. The HTML page has a content security policy that allows no requests and only its own script.
+- **Same rules as other output.** Deterministic, atomic, and in bounded memory: endpoints are streamed, and a rule keeps at most 2,000 leads.
+- **One file, no libraries.** The graphs are SVG and HTML from Go's template engine. A chart library or a separate report service would have added a dependency without a need.
+
+## 14. Security model
 
 | Threat | Control |
 |---|---|
@@ -309,21 +341,22 @@ results/<program>/<run>/
 | Terminal or log injection through tool output | URLs with control characters are rejected |
 | Memory exhaustion through tool output | Line cap, bounded batches, stderr ring buffer |
 | Secrets in exports or logs | Redaction; database and exports readable only by the owner |
+| Hostile text in the security report | Escaping per format; content security policy; evidence is cut short and holds only printable characters |
 | Rogue worker **[P2]** | Mutual TLS, per-worker identity, server-side scope check on every result |
 
-## 14. Testing strategy
+## 15. Testing strategy
 
 - **Unit:** scope, normalization, parsing, naming, configuration.
 - **Integration:** engine with scripted adapters covering retry, crash, resume, duplicates and worker counts; the proxy against local servers.
 - **End to end:** the real Katana and GoSpider against a controlled local site that contains out-of-scope traps, and the real URLFinder against a canned archive response.
 - **Fixtures:** adapter tests use output captured from the verified versions.
 
-## 15. Roadmap and acceptance
+## 16. Roadmap and acceptance
 
 | Phase | Delivers | Accepted when |
 |---|---|---|
 | 1 Standalone MVP | Sections marked [P1] | Acceptance scenarios 1, 2, 3, 5, 6, 7, 8 and 9 pass, and 4 passes for local crashes |
 | 2 Distributed | Coordinator, workers, leases, authentication, PostgreSQL | Scenario 4 passes with a worker killed mid-task, with the same export as standalone |
-| 3 Endpoint intelligence | Classification, JavaScript pipeline, explained scoring | Every score lists its factors |
+| 3 Endpoint intelligence | Classification and leads (built, section 13); JavaScript pipeline, explained scoring | Every score lists its factors |
 | 4 Programs and history | Scope history commands, diff, schedules | Scenario 10 |
 | 5 Hardening | Benchmarks, CI/CD, packaging, OS-level sandbox | Measured, published benchmarks |

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{.CSP}}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Security analysis report: {{.Program}}</title>
+<style>{{.CSS}}</style>
+</head>
+<body>
+{{- define "bars"}}
+<div class="bars">
+{{- range .Rows}}
+<div class="bar"><span class="name"{{with .Detail}} title="{{.}}"{{end}}>{{.Name}}</span>
+<svg width="100%" height="14" aria-hidden="true">{{range .Parts}}<rect class="{{.Class}}" x="{{.X}}" width="{{.Width}}" height="14" rx="3" data-tip="{{.Tip}}"/>{{end}}</svg>
+<span class="n">{{.N}}</span></div>
+{{- end}}
+</div>
+{{- end}}
+{{- define "priorities"}}<p class="legend"><span><i class="high"></i>High</span><span><i class="medium"></i>Medium</span><span><i class="low"></i>Low</span></p>{{end}}
+{{- define "url"}}{{with link .}}<a href="{{.}}" target="_blank" rel="noopener noreferrer">{{.}}</a>{{else}}{{.}}{{end}}{{end}}
+<header>
+<img src="{{.Emblem}}" alt="ORCA" width="88" height="88">
+<div>
+<p class="kicker">ORCA security analysis report</p>
+<h1>{{.Program}}</h1>
+<dl>{{range .Facts}}{{if ne (index . 0) "Program"}}<div><dt>{{index . 0}}</dt><dd>{{index . 1}}</dd></div>{{end}}{{end}}</dl>
+</div>
+</header>
+<nav aria-label="Sections"><a href="#overview">Overview</a><a href="#leads">Leads</a><a href="#groups">Endpoints</a><a href="#hosts">Hosts</a><a href="#coverage">Coverage</a><a href="#patterns">Patterns</a></nav>
+<main>
+{{- if not .Complete}}
+<p class="warning"><strong>Incomplete run.</strong> {{.Note}}</p>
+{{- end}}
+<section id="overview">
+<h2>Overview</h2>
+<p class="notice">{{.Notice}}</p>
+<div class="tiles">
+<div class="tile high"><span class="label">High priority leads</span><strong>{{.Totals.Leads.High}}</strong><span>look at these first</span></div>
+<div class="tile medium"><span class="label">Medium priority leads</span><strong>{{.Totals.Leads.Medium}}</strong><span>worth a check</span></div>
+<div class="tile low"><span class="label">Low priority leads</span><strong>{{.Totals.Leads.Low}}</strong><span>background</span></div>
+<div class="tile"><span class="label">Endpoints</span><strong>{{.Totals.Endpoints}}</strong><span>from {{count .Totals.URLs "URL"}}</span></div>
+<div class="tile"><span class="label">Hosts</span><strong>{{.Totals.Hosts}}</strong><span>in scope</span></div>
+</div>
+{{- if .Totals.Endpoints}}
+<div class="charts">
+<figure><figcaption><h3>Endpoints by group</h3><p>An endpoint can be in more than one group.</p></figcaption>{{template "bars" .ByGroup}}</figure>
+{{- if .ByRule.Rows}}
+<figure><figcaption><h3>Leads by pattern</h3><p>The patterns with the most important matches.</p></figcaption>{{template "priorities"}}{{template "bars" .ByRule}}</figure>
+{{- end}}
+<figure{{if not .ByHost.Rows}} class="wide"{{end}}><figcaption><h3>How the endpoints answered</h3><p>The best answer that ORCA saw from each one.</p></figcaption>
+{{- range .Answers}}
+<svg class="whole" width="100%" height="28" role="img" aria-label="{{range $i, $p := .Parts}}{{if $i}}; {{end}}{{$p.Tip}}{{end}}">{{range .Parts}}<rect class="{{.Class}}" x="{{.X}}" width="{{.Width}}" height="28" rx="4" data-tip="{{.Tip}}"/>{{if .Label}}<text class="{{.Class}}" x="{{.X}}" dx="9" y="18.5">{{.Label}}</text>{{end}}{{end}}</svg>
+{{- end}}
+<ul class="legend">{{range .Legend}}<li><i class="{{.Class}}"></i>{{.Tip}}</li>{{end}}</ul></figure>
+{{- if .ByHost.Rows}}
+<figure><figcaption><h3>Leads by host</h3><p>Hosts with the most important leads.</p></figcaption>{{template "priorities"}}{{template "bars" .ByHost}}</figure>
+{{- end}}
+{{- if .Heat}}
+<figure class="wide"><figcaption><h3>What is where</h3><p>Endpoints per host and group. The stronger the color, the more endpoints.</p></figcaption>
+<div class="scroll"><table class="heat"><thead><tr><th scope="col">Host</th>{{range .HeatHead}}<th scope="col">{{.Title}}</th>{{end}}</tr></thead>
+<tbody>{{range .Heat}}<tr><th scope="row">{{.Host}}</th>{{range .Cells}}<td class="{{.Class}}" data-tip="{{.Tip}}">{{if .N}}{{.N}}{{else}}·{{end}}</td>{{end}}</tr>{{end}}</tbody></table></div></figure>
+{{- end}}
+</div>
+{{- end}}
+</section>
+<section id="leads">
+<h2>Leads</h2>
+<p>Priority says what to look at first, not how severe a problem is. A page that answered only with 404 or 410 gets low priority, unless its address or content holds a credential.</p>
+{{- if .Rules}}
+<form class="filter" role="search"><label>Filter <input id="q" type="search" placeholder="host, path, parameter or status" autocomplete="off"></label>
+<label><input type="checkbox" value="high" checked> High</label><label><input type="checkbox" value="medium" checked> Medium</label><label><input type="checkbox" value="low" checked> Low</label>
+<output id="shown"></output></form>
+{{- range $rule := .Rules}}
+<details class="rule {{.Top}}"{{if .Open}} open{{end}}>
+<summary><span class="badge {{.Top}}">{{title .Top}}</span><span class="what">{{.Title}}</span><span class="n">{{count (len .Leads) "lead"}}</span></summary>
+<p>{{.Why}}<br><strong>How to check:</strong> {{.Check}}</p>
+<div class="scroll"><table><thead><tr><th scope="col">What to look at</th>{{if .Evidence}}<th scope="col">Found</th>{{end}}<th scope="col">Answer</th></tr></thead><tbody>
+{{- range .Rows}}
+<tr data-priority="{{.Lead.Priority}}"><td class="url">{{template "url" .Lead.Target}}{{if .More}} <span class="muted">and {{count .More "more endpoint"}}</span>{{end}}</td>{{if $rule.Evidence}}<td class="mono">{{.Found}}</td>{{end}}<td>{{.Answer}}{{if .Lower}} <span class="muted">({{.Lead.Priority}} priority)</span>{{end}}</td></tr>
+{{- end}}
+</tbody></table></div>
+{{- with .Rest}}<p class="muted">{{.}}</p>{{end}}
+</details>
+{{- end}}
+{{- else}}
+<p>No pattern matched.</p>
+{{- end}}
+</section>
+<section id="groups">
+<h2>Endpoints by group</h2>
+<p>Endpoints with leads come first. Groups follow from the words in a URL, so they are a guess.</p>
+{{- range .Groups}}
+<details><summary><span class="what">{{.Title}}</span><span class="muted">{{.Detail}}</span><span class="n">{{.Endpoints}}</span></summary>
+<ul class="urls">{{range .Examples}}<li>{{template "url" .Endpoint}}{{if .Params}} <span class="muted">?{{range $i, $p := .Params}}{{if $i}}&amp;{{end}}{{$p}}{{end}}</span>{{end}}</li>{{end}}</ul>
+{{- with .Rest}}<p class="muted">{{.}}</p>{{end}}
+</details>
+{{- end}}
+</section>
+<section id="hosts">
+<h2>Hosts</h2>
+<div class="scroll"><table><thead><tr><th scope="col">Host</th><th scope="col">Outcome</th><th scope="col" class="num">Endpoints</th><th scope="col" class="num">High</th><th scope="col" class="num">Medium</th><th scope="col" class="num">Low</th></tr></thead><tbody>
+{{- range .Hosts}}
+<tr><td class="mono">{{.Host}}</td><td>{{with .Status}}{{.}}{{else}}found, not a target{{end}}</td><td class="num">{{.Endpoints}}</td><td class="num">{{.Leads.High}}</td><td class="num">{{.Leads.Medium}}</td><td class="num">{{.Leads.Low}}</td></tr>
+{{- end}}
+</tbody></table></div>
+{{- with .HostRest}}<p class="muted">{{.}}</p>{{end}}
+</section>
+<section id="coverage">
+<h2>What this report covers</h2>
+<ul>{{range .Coverage}}<li>{{.}}</li>{{end}}</ul>
+</section>
+<section id="patterns">
+<h2>Patterns</h2>
+<p>These commands repeat the search with <code>grep</code>. <code>urls.txt</code> is ORCA's result file, and <code>saved-pages/</code> stands for a folder with pages that you saved. ORCA also drops obvious placeholders and ignores the words in the registered domain, so <code>grep</code> can find a little more.</p>
+<details><summary><span class="what">Patterns for leads</span><span class="n">{{len .Patterns}}</span></summary>
+<dl class="patterns">{{range .Patterns}}{{if .Grep}}<dt><span class="badge {{.Priority}}">{{title .Priority}}</span> {{.Title}}</dt><dd><code>{{.Grep}}</code></dd>{{end}}{{end}}</dl></details>
+<details><summary><span class="what">Patterns for groups</span><span class="n">{{len .GroupSet}}</span></summary>
+<dl class="patterns">{{range .GroupSet}}<dt>{{.Title}}</dt><dd><code>{{.Grep}}</code></dd>{{end}}</dl></details>
+</section>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+<script>{{.JS}}</script>
+</body>
+</html>

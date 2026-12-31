@@ -192,7 +192,7 @@ func TestOverwriteRules(t *testing.T) {
 	if m := read(t, dir, "summary.txt"); !strings.Contains(m, "State         paused") || !strings.Contains(m, "orca jobs resume") {
 		t.Errorf("incomplete run not marked:\n%s", m)
 	}
-	if got := EarlierFormats(o.Dir, j); !slices.Equal(got, []string{"txt", "json"}) {
+	if got, _ := EarlierFormats(o.Dir, j); !slices.Equal(got, []string{"txt", "json"}) {
 		t.Errorf("earlier formats %q", got)
 	}
 	j.State = model.JobCompleted
@@ -210,7 +210,7 @@ func TestOverwriteRules(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, markerName)); err != nil {
 		t.Fatal(err)
 	}
-	if got := EarlierFormats(o.Dir, j); !slices.Equal(got, []string{"txt", "json"}) {
+	if got, _ := EarlierFormats(o.Dir, j); !slices.Equal(got, []string{"txt", "json"}) {
 		t.Errorf("earlier formats from a manifest %q", got)
 	}
 	o.Formats = []string{"csv"}
@@ -224,7 +224,7 @@ func TestOverwriteRules(t *testing.T) {
 	if _, err := Write(t.Context(), s, j, o); err == nil {
 		t.Error("replaced a foreign directory")
 	}
-	if got := EarlierFormats(o.Dir, j); got != nil {
+	if got, _ := EarlierFormats(o.Dir, j); got != nil {
 		t.Errorf("formats of a foreign directory: %q", got)
 	}
 	left, _ := filepath.Glob(filepath.Join(o.Dir, "acme", ".orca-*"))
@@ -330,7 +330,7 @@ func TestHostsText(t *testing.T) {
 
 func TestSafeNames(t *testing.T) {
 	seen := map[string]string{}
-	for _, h := range []string{"example.com", "_all", "by-tool", "manifest.json", "summary.json", "con", "con.example.com", "com1", "2001:db8::1",
+	for _, h := range []string{"example.com", "_all", "by-tool", "manifest.json", "summary.json", "report.md", "con", "con.example.com", "com1", "2001:db8::1",
 		"2001_db8__1", "..", "a/b", `a\b`, "", strings.Repeat("a", 250), strings.Repeat("a", 251)} {
 		n := safeName(h)
 		if strings.ContainsAny(n, `/\:`) || n == "" || n[0] == '.' || reservedNames[n] || len(n) > 200 {

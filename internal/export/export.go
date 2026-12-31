@@ -20,6 +20,7 @@ import (
 
 	"github.com/8GROPHY/orca/internal/config"
 	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/report"
 	"github.com/8GROPHY/orca/internal/store"
 	"github.com/8GROPHY/orca/internal/urlx"
 )
@@ -32,6 +33,7 @@ type Options struct {
 	Dir            string
 	Layout         string
 	Formats        []string
+	Report         []string // formats of the security report; empty for none
 	ByTool         bool
 	Filter         store.Filter
 	IncludeSecrets bool
@@ -54,6 +56,7 @@ type manifest struct {
 	FinishedAt    string           `json:"finished_at,omitempty"`
 	Layout        string           `json:"layout"`
 	Formats       []string         `json:"formats"`
+	Report        []string         `json:"report,omitempty"`
 	Filter        store.Filter     `json:"filter"`
 	Redacted      bool             `json:"redacted"`
 	Tools         []manifestTool   `json:"tools"`
@@ -101,8 +104,25 @@ type hostSummary struct {
 }
 
 // Write exports a run and returns its directory.
-func Write(ctx context.Context, s store.Store, job model.Job, o Options) (dir string, err error) {
+func Write(ctx context.Context, s store.Store, job model.Job, o Options) (string, error) {
+	dir, _, err := WriteReport(ctx, s, job, o)
+	return dir, err
+}
+
+// WriteReport is Write that also returns the totals of the security report.
+// They are zero when o asks for no report.
+func WriteReport(ctx context.Context, s store.Store, job model.Job, o Options) (dir string, totals report.Totals, err error) {
+	w := &writer{o: o}
+	dir, err = w.export(ctx, s, job)
+	return dir, w.totals, err
+}
+
+func (w *writer) export(ctx context.Context, s store.Store, job model.Job) (dir string, err error) {
+	o := w.o
 	if o.Formats, err = ParseFormats(o.Formats); err != nil {
+		return "", err
+	}
+	if o.Report, err = ParseReportFormats(o.Report); err != nil {
 		return "", err
 	}
 	if len(o.Formats) == 0 {
@@ -132,12 +152,17 @@ func Write(ctx context.Context, s store.Store, job model.Job, o Options) (dir st
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(staging)) }()
 
-	w := &writer{o: o, root: filepath.Join(staging, "out"), spool: filepath.Join(staging, "spool")}
+	w.o, w.root, w.spool = o, filepath.Join(staging, "out"), filepath.Join(staging, "spool")
 	for _, d := range []string{w.root, w.spool} {
 		if err := os.Mkdir(d, 0o700); err != nil {
 			return "", err
 		}
 	}
+	defer func() { // before the staging directory is removed
+		if w.report != nil {
+			err = errors.Join(err, w.report.Close())
+		}
+	}()
 	if err := w.run(ctx, s, job); err != nil {
 		return "", err
 	}
@@ -167,6 +192,7 @@ type marker struct {
 	State    model.JobState `json:"state"`
 	Complete bool           `json:"complete"`
 	Formats  []string       `json:"formats"`
+	Report   []string       `json:"report,omitempty"`
 }
 
 // readMarker reads a results directory's marker. Results written before there
@@ -182,18 +208,19 @@ func readMarker(dir string) (m marker, err error) {
 	return m, json.Unmarshal(data, &m)
 }
 
-// EarlierFormats returns the formats of the results that a run already has
-// below dir, or nil when there are none.
-func EarlierFormats(dir string, job model.Job) []string {
+// EarlierFormats returns the formats of the results and of the report that a
+// run already has below dir, or nil when there are none.
+func EarlierFormats(dir string, job model.Job) (formats, reportFormats []string) {
 	m, err := readMarker(filepath.Join(dir, job.Program, job.ID))
 	if err != nil || m.Run != job.ID {
-		return nil
+		return nil, nil
 	}
-	formats, err := ParseFormats(m.Formats)
-	if err != nil {
-		return nil
+	formats, err = ParseFormats(m.Formats)
+	reportFormats, rerr := ParseReportFormats(m.Report)
+	if err != nil || rerr != nil {
+		return nil, nil
 	}
-	return formats
+	return formats, reportFormats
 }
 
 // mayReplace allows replacing a directory only with force, or when it is an
@@ -229,6 +256,10 @@ type writer struct {
 	domains           []domainSummary
 	total             int64
 	trees             []treeRef
+
+	report  *report.Collector // nil without a report
+	matches []model.PageMatches
+	totals  report.Totals
 }
 
 func (w *writer) run(ctx context.Context, s store.Store, job model.Job) error {
@@ -240,8 +271,18 @@ func (w *writer) run(ctx context.Context, s store.Store, job model.Job) error {
 	if w.all, err = newLevel(allDir, w.o); err != nil {
 		return err
 	}
-	err = s.EachURL(ctx, job.Seq, w.o.Filter, func(r model.URLRecord) error { return w.add(r) })
+	if len(w.o.Report) > 0 {
+		if err := w.startReport(ctx, s, job); err != nil {
+			return errors.Join(err, w.all.close())
+		}
+	}
+	err = s.EachURL(ctx, job.Seq, w.o.Filter, func(r model.URLRecord) error {
+		return errors.Join(w.analyze(r), w.add(r))
+	})
 	err = errors.Join(err, w.closeHost(), w.closeDomain(), w.all.close())
+	if err == nil && w.report != nil {
+		err = w.analyzeRest(nil)
+	}
 	if err != nil {
 		return err
 	}
@@ -392,6 +433,11 @@ func (w *writer) finish(ctx context.Context, s store.Store, job model.Job) error
 	if err != nil {
 		return err
 	}
+	if w.report != nil {
+		if err := w.writeReport(m, st, job, hosts); err != nil {
+			return err
+		}
+	}
 	if slices.Contains(w.o.Formats, "txt") {
 		if err := w.summaryText(m, st); err != nil {
 			return err
@@ -409,7 +455,7 @@ func (w *writer) finish(ctx context.Context, s store.Store, job model.Job) error
 			return err
 		}
 	}
-	return writeJSON(filepath.Join(w.root, markerName), marker{Run: job.ID, State: job.State, Complete: m.Complete, Formats: w.o.Formats})
+	return writeJSON(filepath.Join(w.root, markerName), marker{Run: job.ID, State: job.State, Complete: m.Complete, Formats: w.o.Formats, Report: w.o.Report})
 }
 
 // manifest describes the run, without the list of files.
@@ -417,7 +463,7 @@ func (w *writer) manifest(ctx context.Context, s store.Store, job model.Job) (ma
 	complete := job.State == model.JobCompleted
 	m := manifest{Schema: 1, Program: job.Program, Run: job.ID, State: job.State, Complete: complete, ScopeRevision: job.ScopeRevision,
 		Normalization: urlx.NormalizationVersion, Profile: job.Profile, Settings: job.Settings, CreatedAt: stamp(job.CreatedAt),
-		StartedAt: stamp(job.StartedAt), FinishedAt: stamp(job.FinishedAt), Layout: w.o.Layout, Formats: w.o.Formats,
+		StartedAt: stamp(job.StartedAt), FinishedAt: stamp(job.FinishedAt), Layout: w.o.Layout, Formats: w.o.Formats, Report: w.o.Report,
 		Filter: w.o.Filter, Redacted: !w.o.IncludeSecrets, Tools: []manifestTool{}, Targets: []manifestTarget{}}
 	switch {
 	case job.State == model.JobRunning || job.State == model.JobPaused || job.State == model.JobPending:

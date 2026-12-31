@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -289,9 +290,12 @@ func ingest(ctx context.Context, tx *sql.Tx, jobSeq, programID int64, b model.Ba
 	putDisc := prep(`INSERT INTO discoveries VALUES(?,?,?,?,?,?,?,?,?)
 		ON CONFLICT DO UPDATE SET cross_host=max(cross_host, excluded.cross_host), first_seen=min(first_seen, excluded.first_seen), last_seen=max(last_seen, excluded.last_seen),
 		parent=CASE WHEN parent='' THEN excluded.parent WHEN excluded.parent='' THEN parent ELSE min(parent, excluded.parent) END`)
-	putObs := prep(`INSERT INTO observations VALUES(?,?,?,?,?)
+	putObs := prep(`INSERT INTO observations(job, url_id, method, status, content_type) VALUES(?,?,?,?,?)
 		ON CONFLICT DO UPDATE SET content_type=max(content_type, excluded.content_type)`)
 	putRej := prep(`INSERT INTO out_of_scope VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET reason=min(reason, excluded.reason)`)
+	setContent := prep(`UPDATE observations SET content=max(content, ?5) WHERE job=?1 AND url_id=?2 AND method=?3 AND status=?4`)
+	putMatch := prep(`INSERT INTO content_matches(job, url_id, rule, evidence, line, count) VALUES(?,?,?,?,?,?)
+		ON CONFLICT DO UPDATE SET line=min(line, excluded.line), count=max(count, excluded.count)`)
 	if err != nil {
 		return err
 	}
@@ -330,6 +334,20 @@ func ingest(ctx context.Context, tx *sql.Tx, jobSeq, programID int64, b model.Ba
 		}
 		if _, err := putObs.ExecContext(ctx, jobSeq, id, o.Method, o.Status, o.ContentType); err != nil {
 			return err
+		}
+	}
+	for _, c := range b.Contents {
+		id, err := urlID(c.URL, now)
+		if err != nil {
+			return err
+		}
+		if _, err := setContent.ExecContext(ctx, jobSeq, id, c.Method, c.Status, int(c.State)); err != nil {
+			return err
+		}
+		for _, m := range c.Matches {
+			if _, err := putMatch.ExecContext(ctx, jobSeq, id, m.Rule, m.Evidence, m.Line, m.Count); err != nil {
+				return err
+			}
 		}
 	}
 	for _, r := range b.Rejected {
@@ -380,6 +398,51 @@ func (s *SQLite) CountFollowed(ctx context.Context, jobSeq int64) (n int, err er
 	return n, err
 }
 
+// observedColumn selects the responses of d.url_id in d.job as JSON.
+const observedColumn = `(SELECT json_group_array(json_object('method', method, 'status', status, 'content_type', content_type, 'content', content))
+	FROM (SELECT * FROM observations o WHERE o.job=d.job AND o.url_id=d.url_id ORDER BY method, status))`
+
+func readObserved(text string) ([]model.ObservedResponse, error) {
+	var rows []struct {
+		model.ObservedResponse
+		Content model.ContentState `json:"content"`
+	}
+	err := json.Unmarshal([]byte(text), &rows)
+	out := make([]model.ObservedResponse, len(rows))
+	for i, r := range rows {
+		out[i] = r.ObservedResponse
+		out[i].Content = r.Content
+	}
+	return out, err
+}
+
+// ContentMatches implements Store.
+func (s *SQLite) ContentMatches(ctx context.Context, jobSeq int64, f Filter) ([]model.PageMatches, error) {
+	return collect(ctx, s.r, `SELECT u.normalized, u.registered_domain, `+observedColumn+`,
+			json_group_array(json_object('rule', d.rule, 'evidence', d.evidence, 'line', d.line, 'count', d.count))
+		FROM content_matches d JOIN urls u ON u.id=d.url_id
+		WHERE d.job=?1 AND (?2='' OR u.registered_domain=?2) AND (?3='' OR u.host=?3)
+		GROUP BY d.url_id
+		ORDER BY u.registered_domain, u.host, u.endpoint, u.normalized`,
+		func(sc interface{ Scan(...any) error }) (p model.PageMatches, err error) {
+			var normalized, observed, matches string
+			if err := sc.Scan(&normalized, &p.RegisteredDomain, &observed, &matches); err != nil {
+				return p, err
+			}
+			if p.URL, err = urlx.Parse(normalized); err != nil {
+				return p, fmt.Errorf("stored URL %q is corrupt: %w", urlx.Redact(normalized), err)
+			}
+			if p.Observed, err = readObserved(observed); err != nil {
+				return p, err
+			}
+			err = json.Unmarshal([]byte(matches), &p.Matches)
+			slices.SortFunc(p.Matches, func(a, b model.ContentMatch) int {
+				return cmp.Or(strings.Compare(a.Rule, b.Rule), cmp.Compare(a.Line, b.Line), strings.Compare(a.Evidence, b.Evidence))
+			})
+			return p, err
+		}, jobSeq, f.Domain, f.Host)
+}
+
 // EachURL implements Store.
 func (s *SQLite) EachURL(ctx context.Context, jobSeq int64, f Filter, fn func(model.URLRecord) error) error {
 	where, args := "", []any{jobSeq}
@@ -394,8 +457,7 @@ func (s *SQLite) EachURL(ctx context.Context, jobSeq int64, f Filter, fn func(mo
 		args = append(args, f.Tool)
 	}
 	rows, err := s.r.QueryContext(ctx, `SELECT u.id, u.normalized, u.registered_domain, d.tool, d.source, d.original, d.parent, d.first_seen, d.last_seen,
-		(SELECT json_group_array(json_object('method', method, 'status', status, 'content_type', content_type))
-		   FROM (SELECT * FROM observations o WHERE o.job=d.job AND o.url_id=d.url_id ORDER BY method, status))
+		`+observedColumn+`
 		FROM discoveries d JOIN urls u ON u.id=d.url_id
 		WHERE d.job=?`+where+`
 		ORDER BY u.registered_domain, u.host, u.endpoint, u.normalized, d.tool, d.source, d.original`, args...)
@@ -428,7 +490,7 @@ func (s *SQLite) EachURL(ctx context.Context, jobSeq int64, f Filter, fn func(mo
 			}
 			curID = id
 			cur = model.URLRecord{URL: u, RegisteredDomain: domain, FirstSeen: msTime(first), LastSeen: msTime(last)}
-			if err := json.Unmarshal([]byte(observed), &cur.Observed); err != nil {
+			if cur.Observed, err = readObserved(observed); err != nil {
 				return err
 			}
 		}
