@@ -11,8 +11,8 @@ var sensitiveExact = map[string]bool{
 }
 
 var sensitiveParts = []string{
-	"apikey", "accesskey", "credential", "jsessionid", "passphrase", "password", "privatekey",
-	"secret", "sessionid", "phpsessid", "signature", "token",
+	"apikey", "accesskey", "authkey", "connectsid", "credential", "jsessionid", "passcode", "passphrase", "password", "privatekey",
+	"samlresponse", "secret", "sessionid", "phpsessid", "signature", "token",
 }
 
 // SensitiveParam reports whether a parameter name conventionally carries a

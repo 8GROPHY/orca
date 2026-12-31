@@ -78,8 +78,11 @@ func Path(u urlx.URL, registeredDomain string) (GroupSet, []Hit) {
 		}
 	}
 	for _, h := range hits {
-		if h.Rule.ID == "debug" || h.Rule.ID == "operations-tool" {
+		switch h.Rule.ID {
+		case "debug", "operations-tool":
 			set |= 1 << groupManagement
+		case "api-docs":
+			set |= 1 << groupAPI
 		}
 	}
 	if set == 0 {
@@ -200,7 +203,7 @@ func paramNames(rule *Rule, text, low string) string {
 	var out []string
 	for _, loc := range rule.re.FindAllStringIndex(low, maxNames) {
 		name := "user name and password"
-		if m := text[loc[0]:loc[1]]; !strings.HasSuffix(m, "@") {
+		if m := text[loc[0]:loc[1]]; !strings.HasPrefix(m, "//") {
 			head, _, ok := strings.Cut(m, "=")
 			if !ok {
 				continue // the number is in the path
@@ -224,28 +227,69 @@ func lower(s string) string {
 	}, s)
 }
 
-// Display returns a URL without passwords, sensitive parameter values and
-// anything that has the format of a credential, wherever it is in the URL.
+// Display returns a URL without passwords, sensitive parameter values,
+// personal data in parameters and anything that has the format of a
+// credential, wherever it is in the URL.
 func Display(raw string) string {
-	return Hide(urlx.Redact(raw))
+	return Hide(hidePersonal(urlx.Redact(raw)))
+}
+
+// hidePersonal replaces the values that the rule about personal data finds.
+func hidePersonal(raw string) string {
+	if !strings.Contains(raw, "=") {
+		return raw
+	}
+	var out strings.Builder
+	at := 0
+	for _, loc := range personalParam.re.FindAllStringIndex(lower(raw), -1) {
+		if loc[0] < at {
+			continue // in a value that is already hidden
+		}
+		value := loc[0] + strings.IndexByte(raw[loc[0]:], '=') + 1
+		end := len(raw)
+		if i := strings.IndexAny(raw[value:], "&#"); i >= 0 {
+			end = value + i
+		}
+		out.WriteString(raw[at:value] + urlx.Redacted)
+		at = end
+	}
+	return out.String() + raw[at:]
 }
 
 // Hide replaces credentials that have a known format in any text.
 func Hide(s string) string {
 	for _, r := range credentialRules {
-		s = r.re.ReplaceAllLiteralString(s, urlx.Redacted)
+		if r.hinted(s) {
+			s = r.re.ReplaceAllLiteralString(s, urlx.Redacted)
+		}
 	}
 	return s
 }
 
-// credentialRules recognize credentials by their format alone. They are set in
-// init because a rule's own check uses them.
-var credentialRules []*Rule
+// hasCredential reports whether text has a credential of a known format.
+func hasCredential(s string) bool {
+	return slices.ContainsFunc(credentialRules, func(r *Rule) bool { return r.hinted(s) && r.re.MatchString(s) })
+}
+
+// hinted reports whether s has a hint of the rule. Most texts have none, and
+// looking for hints is much faster than the pattern.
+func (r *Rule) hinted(s string) bool {
+	return slices.ContainsFunc(r.hints, func(h string) bool { return strings.Contains(s, h) })
+}
+
+// credentialRules recognize credentials by their format alone. These rules are
+// looked up in init because the checks of other rules use them.
+var (
+	credentialRules []*Rule
+	personalParam   *Rule
+	supabaseKey     *Rule
+)
 
 func init() {
-	for _, id := range []string{"service-token", "chat-webhook", "google-key", "jwt"} {
+	for _, id := range []string{"cloud-credential", "code-credential", "payment-credential", "message-credential", "ai-credential", "chat-webhook", "google-key", "jwt", "password-hash"} {
 		credentialRules = append(credentialRules, Find(id))
 	}
+	personalParam, supabaseKey = Find("personal-param"), Find("supabase-service-key")
 }
 
 // NotFound reports whether a page is gone according to every status code that

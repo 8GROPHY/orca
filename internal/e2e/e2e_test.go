@@ -224,8 +224,8 @@ func checkReport(t *testing.T, dir string) {
 		}
 	}
 	for rule, want := range map[string]string{
-		"service-token": "high https://example.test/static/app.js AKIA…ZAM2\n", // read from the response
-		"secret-in-url": "high https://example.test/cb?access_token=REDACTED&state=1 access_token\n",
+		"cloud-credential": "high https://example.test/static/app.js AWS AKIA…ZAM2\n", // read from the response
+		"secret-in-url":    "high https://example.test/cb?access_token=REDACTED&state=1 access_token\n",
 	} {
 		if leads[rule] != want {
 			t.Errorf("leads of %s: %q, want %q", rule, leads[rule], want)

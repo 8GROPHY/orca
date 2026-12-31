@@ -160,7 +160,7 @@ func TestReportContent(t *testing.T) {
 		"https://example.com/phpinfo.php", "https://example.com/static/app.js")
 	observe(t, s, j, "https://example.com/.env", 200)
 	observe(t, s, j, "https://example.com/phpinfo.php", 404)
-	observe(t, s, j, "https://example.com/static/app.js", 200, model.ContentMatch{Rule: "service-token", Evidence: "AKIA…ZAM2", Line: 12, Count: 1})
+	observe(t, s, j, "https://example.com/static/app.js", 200, model.ContentMatch{Rule: "cloud-credential", Evidence: "AWS AKIA…ZAM2", Line: 12, Count: 1})
 	// Opened by a crawler that did not list it, and sorted before, between and
 	// after the listed URLs.
 	observe(t, s, j, "https://a.example.com/debug", 200, model.ContentMatch{Rule: "error-details", Evidence: "Traceback", Line: 1, Count: 1})
@@ -170,13 +170,13 @@ func TestReportContent(t *testing.T) {
 
 	r := parseReport(t, write(t, s, j, Options{Formats: []string{"txt"}, Report: report.Formats}))
 	for rule, want := range map[string][]string{
-		"secret-file":   {"high https://example.com/.env"},
-		"debug":         {"low https://example.com/phpinfo.php"},
-		"service-token": {"high https://example.com/static/app.js"},
-		"admin":         {"medium https://example.com/admin/"},
-		"error-details": {"medium https://a.example.com/debug"},
-		"jwt":           {"medium https://example.com/hidden", "medium https://zz.example.org/last"},
-		"graphql":       nil,
+		"secret-file":      {"high https://example.com/.env"},
+		"debug":            {"low https://example.com/phpinfo.php"},
+		"cloud-credential": {"high https://example.com/static/app.js"},
+		"admin":            {"medium https://example.com/admin/"},
+		"error-details":    {"medium https://a.example.com/debug"},
+		"jwt":              {"medium https://example.com/hidden", "medium https://zz.example.org/last"},
+		"graphql":          nil,
 	} {
 		got := r.leads(rule)
 		if rule == "admin" && len(got) == 1 {
@@ -255,7 +255,7 @@ func TestReportListsInternalDetails(t *testing.T) {
 	s, j := dataset(t, model.JobCompleted, "https://example.com/a.js", "https://example.com/b.js", "https://staging.example.com/", "https://example.com/api/internal/users")
 	billing := model.ContentMatch{Rule: "internal-host", Evidence: "http://billing.corp:8080/api", Line: 4, Count: 1}
 	observe(t, s, j, "https://example.com/a.js", 200, billing, model.ContentMatch{Rule: "internal-ip", Evidence: "10.20.4.17", Line: 9, Count: 3},
-		model.ContentMatch{Rule: "service-token", Evidence: "AKIA…ZAM2", Line: 1, Count: 1})
+		model.ContentMatch{Rule: "cloud-credential", Evidence: "AWS AKIA…ZAM2", Line: 1, Count: 1})
 	observe(t, s, j, "https://example.com/b.js", 200, billing, model.ContentMatch{Rule: "named-test-host", Evidence: "Staging.example.com", Line: 2, Count: 1},
 		model.ContentMatch{Rule: "named-test-host", Evidence: "dev.example.com", Line: 2, Count: 1}, model.ContentMatch{Rule: "internal-path", Evidence: "/private/x", Line: 5, Count: 1})
 	observe(t, s, j, "https://staging.example.com/", 200, billing)
@@ -284,13 +284,13 @@ func TestReportListsInternalDetails(t *testing.T) {
 		t.Errorf("%d details:\n%s\nwant\n%s", r.Totals.Internal, strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	for _, e := range r.Endpoints {
-		if e.Endpoint == "https://example.com/a.js" && !slices.Equal(e.Found, []report.Found{{Rule: "internal-host", Value: billing.Evidence, Line: 4},
-			{Rule: "internal-ip", Value: "10.20.4.17", Line: 9}, {Rule: "service-token", Value: "AKIA…ZAM2", Line: 1}}) {
+		if e.Endpoint == "https://example.com/a.js" && !slices.Equal(e.Found, []report.Found{{Rule: "cloud-credential", Value: "AWS AKIA…ZAM2", Line: 1},
+			{Rule: "internal-host", Value: billing.Evidence, Line: 4}, {Rule: "internal-ip", Value: "10.20.4.17", Line: 9}}) {
 			t.Errorf("values found on a page: %+v", e.Found)
 		}
 	}
 	for f, want := range map[string]string{
-		"csv": "internal-host: http://billing.corp:8080/api; internal-ip: 10.20.4.17; service-token: AKIA…ZAM2",
+		"csv": "cloud-credential: AWS AKIA…ZAM2; internal-host: http://billing.corp:8080/api; internal-ip: 10.20.4.17",
 		"md":  "| `http://billing.corp:8080/api` | `https://example.com/a.js` line 4 and 2 more pages | recorded only |",
 	} {
 		if !strings.Contains(read(t, dir, "report."+f), want) {

@@ -23,6 +23,7 @@ func (g *Group) Grep() string {
 // Indexes of the derived groups in Groups.
 const (
 	groupManagement = 2
+	groupAPI        = 3
 	groupSensitive  = 7
 	groupScript     = 8
 	groupStatic     = 9
@@ -63,7 +64,7 @@ func compileGroups(groups []Group) []*Group {
 }
 
 // sensitiveRules put an endpoint into the group of sensitive files.
-var sensitiveRules = map[string]bool{"secret-file": true, "repository": true, "backup": true, "config-file": true, "log-file": true, "source-map": true}
+var sensitiveRules = map[string]bool{"secret-file": true, "repository": true, "backup": true, "config-file": true, "log-file": true, "source-map": true, "personal-file": true, "developer-file": true}
 
 var staticExtensions = map[string]bool{
 	"png": true, "jpg": true, "jpeg": true, "gif": true, "webp": true, "svg": true, "ico": true, "bmp": true, "avif": true,

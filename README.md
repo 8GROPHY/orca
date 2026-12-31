@@ -475,7 +475,7 @@ orca results export --run RUN_ID --report --output-dir ./report  # for an earlie
 ```
 
 <div align="center">
-<img src="docs/assets/report.png" width="820" alt="Top of an ORCA security report: 7 high, 20 medium and 23 low priority leads on 66 endpoints and 5 hosts, 18 internal details, a bar chart of endpoints by group, and a bar chart of leads by pattern.">
+<img src="docs/assets/report.png" width="820" alt="Top of an ORCA security report: 15 high, 29 medium and 25 low priority leads on 73 endpoints and 5 hosts, 19 internal details, a bar chart of endpoints by group, and a bar chart of leads by pattern.">
 <br>
 <sub>A real report of a made-up shop on a local test server.</sub>
 </div>
@@ -505,11 +505,25 @@ The files are in the run's folder, beside `summary.txt`. `--report` and `--forma
 
 | Priority | In URLs | In the content of responses |
 |---|---|---|
-| High | Credentials in a URL, files such as `.env` and private keys, repositories such as `.git`, backups and database dumps, debug and monitoring pages | Private keys, credentials of AWS, GitHub, GitLab, Slack, Stripe and others, chat webhooks, addresses with a password, lines of an `.env` file |
-| Medium | Configuration files, logs, source maps, admin and operations interfaces, API documentation, GraphQL, uploads, internal areas such as `/internal/`, parameters that name an address, a file or a command, server errors | Other passwords and keys in code, Google API keys, JSON web tokens, technical error messages, directory listings, paths such as `/api/internal/users` |
-| Low | Debug and test switches, object numbers, test and internal hosts | Internal hosts, private addresses, test hosts of the same domain, file paths of the server, cloud accounts and storage |
+| High | Credentials in a URL, files such as `.env`, `id_rsa`, `terraform.tfstate` and `.aws/credentials`, repositories such as `.git`, backups, database dumps and source archives, debug and monitoring pages | Private keys, credentials of [60 services](#credentials-of-services), Supabase service keys, logins and tokens in scripts, chat webhooks, connection strings with a password, lines of an `.env` or properties file, password hashes, debug output, server code, lists of cloud storage files |
+| Medium | Exports such as `customers.csv`, configuration files, logs, source maps, admin and operations interfaces, API documentation, GraphQL, uploads, internal areas such as `/internal/`, personal data in a URL, parameters that name an address, a file or a command, server errors | Other passwords and keys in code, password fields that are filled in, comments about a login, Google API keys, JSON web tokens, fields with personal or payment data, database and other error messages, API descriptions, directory listings, signed Azure addresses, AWS identity pools, paths such as `/api/internal/users` |
+| Low | Debug and role switches, sort and filter settings, texts for the page, object numbers, old interfaces such as `/cgi-bin/`, files from development, test and internal hosts | Internal hosts, private addresses, test hosts of the same domain, file paths of the server, cloud accounts and storage |
 
 A page that answered only with 404 or 410 gets low priority, unless its address or content holds a credential.
+
+### Credentials of services
+
+These credentials have a format of their own. The report names the service and shows the first and last characters, for example `Stripe sk_l…dcQ2`.
+
+| Kind | Services |
+|---|---|
+| Cloud | AWS, Azure, Google Cloud, Alibaba Cloud, DigitalOcean, Cloudflare, Heroku, Databricks, Supabase, PlanetScale, Netlify, Fly.io, Tailscale |
+| Development | GitHub, GitLab, Atlassian, npm, PyPI, RubyGems, Docker Hub, Artifactory, Terraform, HashiCorp Vault, Pulumi, Doppler, 1Password, CircleCI, SonarQube, Postman, Sentry, Grafana, Dynatrace, Figma, Linear, Notion |
+| Payments and shops | Stripe, Braintree, Square, Flutterwave, Plaid, Shopify, EasyPost, Shippo |
+| Messages and mail | Slack, Telegram, SendGrid, Mailgun, Mailchimp, Brevo, HubSpot, Facebook |
+| AI | OpenAI, Anthropic, Hugging Face, OpenRouter, Groq, Replicate, xAI, Perplexity, LangSmith |
+
+Placeholders and well-known examples are dropped. A match does not mean that the credential works, and ORCA never tries it.
 
 ### Internal details
 
@@ -522,17 +536,17 @@ With `--report`, ORCA takes these values out of the pages and scripts that the c
 | Test and staging hosts | `dev-api.example.com`, only for the domain of the page |
 | Internal paths | `/api/internal/reports`, `/private/export` |
 | File paths of the server | `/var/www/shop/index.php`, `/home/deploy/app/config.py`, `C:\inetpub\wwwroot\shop` |
-| Cloud resources | `arn:aws:sqs:eu-west-1:404040505060:orders`, `acme-uploads.s3.eu-west-1.amazonaws.com` |
+| Cloud resources | `arn:aws:sqs:eu-west-1:404040505060:orders`, `acme-uploads.s3.eu-west-1.amazonaws.com`, `a1b2c3.execute-api.eu-west-1.amazonaws.com/prod` |
 
 ORCA only records these values. It does not contact a host because a page names it, and it does not add it to the results or the scope. The report marks hosts that the run also has URLs of. Names such as `this.state.local` in scripts look like hosts, so ORCA drops names that are probably code and can miss an unusual one.
 
 ### What it reads, stores and shows
 
-- With `--report`, ORCA also looks for leaks in the pages and scripts that Katana and GoSpider open. **It sends no extra requests for this.** Of a match, it stores the pattern, the line and a short extract, with credentials shortened as in `AKIA…ZAM2`. It never stores the page or a complete credential from it.
+- With `--report`, ORCA also looks for leaks in the pages and scripts that Katana and GoSpider open. **It sends no extra requests for this.** Of a match, it stores the pattern, the line and a short extract, with credentials shortened as in `AKIA…ZAM2`. It never stores the page or a complete credential from it. Of personal data and comments, it stores only the name of the field or the word that matched.
 - A run that was started without `--report` did not read any content. A report of such a run covers its URLs only, and says so.
 - ORCA reads the first 4 MiB of a response. It cannot read content that is compressed with Brotli or Zstandard, which mainly happens with `--headless`. The report counts such responses.
 - URLs that only a web archive or a link named were never requested, so nothing is known about their content.
-- Credentials are replaced by `REDACTED` or shortened. `--include-secrets` shows parameter values in full, but never a credential found in a page. Read a report once more before you share it.
+- Credentials, and personal data in parameters such as `email`, are replaced by `REDACTED` or shortened. `--include-secrets` shows parameter values in full, but never a credential found in a page. Read a report once more before you share it.
 
 ## Configuration
 

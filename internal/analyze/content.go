@@ -2,12 +2,10 @@ package analyze
 
 import (
 	"bytes"
-	"cmp"
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -89,25 +87,23 @@ func decode(body []byte, encoding string) (out []byte, cut, ok bool) {
 
 func match(host string, body []byte) []model.ContentMatch {
 	var out []model.ContentMatch
-	var folded []byte
+	folded := foldASCII(body)
+	spans := hints.spans(body, folded)
 	domain := urlx.RegisteredDomain(host)
-	for _, r := range contentRules {
-		hints := r.hints
-		if r.ownDomain {
-			if urlx.IsIP(host) || !strings.Contains(domain, ".") {
-				continue
+	for i, r := range contentRules {
+		if r.ownDomain && !urlx.IsIP(host) && strings.Contains(domain, ".") {
+			hint := []byte("." + domain)
+			for at := 0; ; at += len(hint) {
+				j := bytes.Index(folded[at:], hint)
+				if j < 0 {
+					break
+				}
+				at += j
+				spans[i] = r.widen(spans[i], at, at+len(hint), len(body))
 			}
-			hints = []string{"." + domain}
 		}
-		text := body
-		if !r.caseSensitive {
-			if folded == nil {
-				folded = foldASCII(body)
-			}
-			text = folded
-		}
-		if spans := r.spans(text, hints); len(spans) > 0 {
-			out = append(out, r.matches(host, body, spans)...)
+		if len(spans[i]) > 0 {
+			out = append(out, r.matches(host, body, spans[i])...)
 		}
 	}
 	return out
@@ -124,57 +120,28 @@ func foldASCII(b []byte) []byte {
 	return out
 }
 
-// span is a part of the content, from start up to end.
-type span struct{ start, end int }
-
-// How far around a hint a rule looks unless it says otherwise. Addresses and
-// tokens are shorter than this.
-const defaultBefore, defaultAfter = 300, 400
-
-// spans returns the parts of text around the hints, in order and apart.
-func (r *Rule) spans(text []byte, hints []string) []span {
-	before, after := cmp.Or(r.before, defaultBefore), cmp.Or(r.after, defaultAfter)
-	var out []span
-	for _, h := range hints {
-		for at := 0; ; {
-			i := bytes.Index(text[at:], []byte(h))
-			if i < 0 {
-				break
-			}
-			at += i
-			s := span{max(0, at-before), min(len(text), at+len(h)+after)}
-			if n := len(out); n > 0 && s.start <= out[n-1].end && s.start >= out[n-1].start {
-				out[n-1].end = max(out[n-1].end, s.end)
-			} else {
-				out = append(out, s)
-			}
-			at += len(h)
-		}
-	}
-	slices.SortFunc(out, func(a, b span) int { return cmp.Compare(a.start, b.start) })
-	n := 0
-	for i, s := range out {
-		if i > 0 && s.start <= out[n-1].end {
-			out[n-1].end = max(out[n-1].end, s.end)
-			continue
-		}
-		out[n] = s
-		n++
-	}
-	return out[:n]
-}
-
 func (r *Rule) matches(host string, body []byte, spans []span) []model.ContentMatch {
 	var out []model.ContentMatch
 	most := maxPerRule
 	if r.Kind != "" {
 		most = maxDetails
 	}
-	line, counted, tries := 1, 0, 0
-	for _, s := range spans {
+	line, counted, tries, last := 1, 0, 0, 0
+	for i, s := range spans {
 		for _, loc := range r.re.FindAllSubmatchIndex(body[s.start:s.end], maxTries-tries) {
 			tries++
-			start, end := s.start+loc[2*r.value], s.start+loc[2*r.value+1]
+			if s.start+loc[0] < last {
+				continue // found in the span before
+			}
+			if s.start+loc[1] == s.end && i+1 < len(spans) && spans[i+1].start <= s.start+loc[0] {
+				continue // cut off here, complete in the next span
+			}
+			last = s.start + loc[1]
+			group := r.value
+			for loc[2*group] < 0 {
+				group++
+			}
+			start, end := s.start+loc[2*group], s.start+loc[2*group+1]
 			value := string(body[start:end])
 			if r.verify != nil && !r.verify(found{value: value, before: body[:start], after: body[end:], host: host}) {
 				continue
@@ -202,7 +169,15 @@ func (r *Rule) evidence(value string) string {
 	case r.ID == "connection-string":
 		value = urlx.Redact(value)
 	case r.ID == "chat-webhook":
-		value = value[:strings.LastIndexByte(value, '/')+1] + "…"
+		_, rest, _ := strings.Cut(value, "://")
+		host, path, _ := strings.Cut(rest, "/")
+		first, _, _ := strings.Cut(path, "/")
+		value = "https://" + host + "/" + first + "/" + Mask(value)[len("http"):]
+	case r.ID == "signed-address":
+		value, _, _ = strings.Cut(value, "?")
+		value += "?…"
+	case r.services != nil:
+		return r.serviceEvidence(value)
 	case r.secret:
 		return Mask(clean(value))
 	default:
@@ -244,60 +219,4 @@ func Mask(s string) string {
 		}
 	}
 	return s[:keep] + "…" + s[len(s)-keep:]
-}
-
-// Checks that drop matches which are clearly not real.
-
-var keyBody = regexp.MustCompile(`^(\s|\\r|\\n|"|'|\+|,)*[0-9A-Za-z+/=]{40}`)
-
-// keyFollows requires key material. Scripts that handle keys contain the
-// header line on its own.
-func keyFollows(f found) bool {
-	rest := f.after[:min(len(f.after), 400)]
-	if bytes.HasPrefix(bytes.TrimLeft(rest, "\r\n\\rn"), []byte("Proc-Type:")) {
-		return true // an encrypted key starts with headers
-	}
-	return keyBody.Match(rest)
-}
-
-func notExample(f found) bool {
-	return !strings.HasSuffix(f.value, "EXAMPLE") && distinct(f.value[4:]) >= 6
-}
-
-var placeholder = regexp.MustCompile(`(?i)example|placeholder|change[_-]?me|your[_-]|xxxx|\*\*\*|dummy|sample|todo|\$\{|\{\{|<[a-z]`)
-
-func notPlaceholder(f found) bool { return !placeholder.MatchString(f.value) }
-
-// looksRandom accepts values with letters and digits that repeat little.
-// Translated labels such as password:"forgot-password-link" have no digits.
-func looksRandom(f found) bool {
-	v := f.value
-	if !strings.ContainsAny(v, "0123456789") || !strings.ContainsFunc(v, unicode.IsLetter) || distinct(v) < 8 || placeholder.MatchString(v) {
-		return false
-	}
-	for _, r := range credentialRules {
-		if r.re.MatchString(v) {
-			return false // that rule reports it
-		}
-	}
-	return true
-}
-
-func realPassword(f found) bool {
-	_, rest, _ := strings.Cut(f.value, "://")
-	info, host, _ := strings.Cut(rest, "@")
-	_, password, _ := strings.Cut(info, ":")
-	switch strings.ToLower(password) {
-	case "password", "pass", "pwd", "pw", "secret":
-		return false
-	}
-	return !placeholder.MatchString(info) && !strings.HasPrefix(strings.ToLower(host), "example.")
-}
-
-func distinct(s string) int {
-	seen := map[rune]bool{}
-	for _, c := range s {
-		seen[c] = true
-	}
-	return len(seen)
 }

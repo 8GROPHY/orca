@@ -3,6 +3,7 @@ package analyze
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/8GROPHY/orca/internal/model"
 	"github.com/8GROPHY/orca/internal/urlx"
@@ -64,7 +66,33 @@ var urlCases = []struct{ url, groups, rules string }{
 	{"https://example.com/.env", "sensitive", "secret-file"},
 	{"https://example.com/.env.production", "sensitive", "secret-file"},
 	{"https://example.com/.git/HEAD", "sensitive", "repository"},
-	{"https://example.com/.gitignore", "other", ""},
+	{"https://example.com/.gitignore", "sensitive", "developer-file"},
+	{"https://example.com/.github", "other", ""},
+	{"https://example.com/.aws/credentials", "sensitive", "secret-file"},
+	{"https://example.com/config/secrets.yml", "management sensitive", "secret-file"},
+	{"https://example.com/js/firebase-adminsdk-x1.json", "sensitive", "secret-file"},
+	{"https://example.com/infra/terraform.tfstate", "sensitive", "secret-file"},
+	{"https://example.com/.ssh/authorized_keys", "sensitive", "secret-file"},
+	{"https://example.com/trade-secrets", "other", ""},
+	{"https://example.com/public.zip", "files sensitive", "backup"},
+	{"https://example.com/index.php1", "sensitive", "backup"},
+	{"https://example.com/downloads/app-setup.exe", "files", ""},
+	{"https://example.com/config/appsettings.Production.json", "management sensitive", "config-file"},
+	{"https://example.com/telescope/requests", "management", "debug"},
+	{"https://example.com/_ignition/health-check", "management", "debug"},
+	{"https://example.com/shop/telescope/", "other", ""},
+	{"https://example.com/index.php5", "other", ""},
+	{"https://example.com/tags/kubernetes/", "other", ""},
+	{"https://example.com/assets/client-3f9a.json", "other", ""},
+	{"https://example.com/manager/html", "admin management", "admin"},
+	{"https://example.com/_cat/indices", "management", "operations-tool"},
+	{"https://example.com/shop.postman_collection.json", "api", "api-docs"},
+	{"https://example.com/files/customers-2025.csv", "accounts files sensitive", "personal-file"},
+	{"https://example.com/export/q3.xlsx", "files sensitive", "personal-file"},
+	{"https://example.com/users.html", "accounts", ""},
+	{"https://example.com/package.json", "sensitive", "developer-file"},
+	{"https://example.com/cgi-bin/status.sh", "other", "old-interface"},
+	{"https://example.com/xmlrpc.php", "other", "old-interface"},
 	{"https://example.com/old/db.sql.gz", "files sensitive", "backup"},
 	{"https://example.com/index.php.bak", "sensitive", "backup"},
 	{"https://example.com/backup-2024.zip", "files sensitive", "backup"},
@@ -79,6 +107,19 @@ var urlCases = []struct{ url, groups, rules string }{
 	{"https://example.com/view?page=2&q=test", "other", ""},
 	{"https://example.com/run?cmd=ls", "other", "command-param"},
 	{"https://example.com/?debug=1", "other", "switch-param"},
+	{"https://example.com/?user_role=2", "other", "switch-param"},
+	{"https://example.com/list?order_by=name&page=2", "other", "query-param"},
+	{"https://example.com/list?filter[name]=x", "other", "query-param"},
+	{"https://example.com/oops?msg=Not+found", "other", "text-param"},
+	{"https://example.com/?page=about.html", "other", "resource-param"},
+	{"https://example.com/?host=db1", "other", "resource-param"},
+	{"https://example.com/join?email=bob%40example.net", "other", "personal-param"},
+	{"https://example.com/join?email=", "other", ""},
+	{"https://example.com/sms?phone=%2B201001234567", "other", "personal-param"},
+	{"https://example.com/book?order=1041", "other", "object-id"},
+	{"https://example.com/list?order=asc", "other", ""},
+	{"https://example.com/teams/7/x", "other", "object-id"},
+	{"https://example.com/join?invite_token=abc", "other", "secret-in-url"},
 	{"https://example.com/cb#access_token=abc", "other", "secret-in-url"},
 	{"https://bob:hunter2@example.com/", "other", "secret-in-url"},
 	{"https://example.com:8443/x@y", "other", ""},
@@ -131,7 +172,8 @@ func TestDisplayHidesSecrets(t *testing.T) {
 		"https://example.com/?access_token=" + secret, "https://example.com/?reset_token=" + secret, "https://example.com/?api_key=" + secret,
 		"https://example.com/?apikey=" + secret, "https://example.com/?client-secret=" + secret, "https://example.com/?pwd=" + secret,
 		"https://example.com/?session_id=" + secret, "https://example.com/?PHPSESSID=" + secret, "https://example.com/?jwt=" + secret,
-		"https://example.com/?X-Amz-Signature=" + secret, "https://example.com/?X-Amz-Security-Token=" + secret,
+		"https://example.com/?x_passcode=1&passcode=" + secret, "https://example.com/?auth_key=" + secret, "https://example.com/?SAMLResponse=" + secret, "https://example.com/?connect.sid=" + secret,
+		"https://example.com/?magic-token=" + secret, "https://example.com/?otp=" + secret, "https://example.com/?Authorization=" + secret, "https://example.com/?X-Amz-Signature=" + secret, "https://example.com/?X-Amz-Security-Token=" + secret,
 		"https://example.com/#id_token=" + secret, "https://user:" + secret + "@example.com/",
 	} {
 		if rules(record(t, raw)) != "secret-in-url" {
@@ -148,16 +190,132 @@ func TestDisplayHidesSecrets(t *testing.T) {
 	}
 }
 
+func TestDisplayHidesPersonalData(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://example.com/?a=1&email=bob@example.net&b=2":   "https://example.com/?a=1&email=REDACTED&b=2",
+		"https://example.com/?Email=Bob%40example.net":         "https://example.com/?Email=REDACTED",
+		"https://example.com/?dob=1990-04-01&ssn=078051120#x":  "https://example.com/?dob=REDACTED&ssn=REDACTED#x",
+		"https://example.com/?user=bob@example.net&phone=":     "https://example.com/?user=REDACTED&phone=",
+		"https://example.com/?user=bob&login=1&to=/home&dob=":  "https://example.com/?user=bob&login=1&to=/home&dob=",
+		"https://example.com/?phone=01001234567&phone=0100123": "https://example.com/?phone=REDACTED&phone=0100123",
+	} {
+		if got := Display(raw); got != want {
+			t.Errorf("%s is shown as %s, want %s", raw, got, want)
+		}
+	}
+}
+
+// text repeats characters that look random up to a length.
+func text(alphabet string, n int) string { return strings.Repeat(alphabet, n/len(alphabet)+1)[:n] }
+
+func hex(n int) string { return text("3f9a1c7e5b2d8046", n) }
+func mix(n int) string { return text("x7Kq2mZ9pLw4Rt6Yv1Nb8Hc3Jd5Fg0Sa", n) }
+
+// Every format of every service, put together at run time, so that no scanner
+// takes this file for a leak.
+var serviceCases = map[string][]string{
+	"AWS":             {"AKIA" + "QYLPMN5HHHFPZAM2", "ABSK" + mix(120)},
+	"Azure":           {"AccountKey=" + mix(86) + "==", "SharedAccessKey=" + mix(43) + "=", "abc8Q~" + mix(34)},
+	"Google Cloud":    {"GOCSPX-" + mix(28), "ya29." + mix(60)},
+	"Alibaba Cloud":   {"LTAI" + mix(20)},
+	"DigitalOcean":    {"dop_v1_" + hex(64)},
+	"Cloudflare":      {"cfk_" + mix(40) + hex(8), "v1.0-" + hex(24) + "-" + hex(146)},
+	"Heroku":          {"HRKU-AA" + mix(58)},
+	"Databricks":      {"dapi" + hex(32)},
+	"Supabase":        {"sbp_" + hex(40), "sb_secret_" + mix(31)},
+	"PlanetScale":     {"pscale_tkn_" + mix(43)},
+	"Netlify":         {"nfp_" + mix(36)},
+	"Fly.io":          {"fo1_" + mix(43), "fm2_" + mix(120)},
+	"Tailscale":       {"tskey-auth-" + mix(12) + "-" + mix(32)},
+	"GitHub":          {"ghp_" + mix(36), "gho_" + mix(36), "ghu_" + mix(36), "ghs_" + mix(36), "ghr_" + mix(36), "github_pat_" + mix(82)},
+	"GitLab":          {"glpat-" + mix(20), "gldt-" + mix(20), "glrt-" + mix(20), "glptt-" + hex(40), "glcbt-" + mix(20), "gloas-" + mix(64), "glsoat-" + mix(20), "glagent-" + mix(50)},
+	"Atlassian":       {"ATATT3xFfG" + mix(80), "ATBB" + mix(32)},
+	"npm":             {"npm_" + mix(36)},
+	"PyPI":            {"pypi-AgEIcHlwaS5vcmc" + mix(60)},
+	"RubyGems":        {"rubygems_" + hex(48)},
+	"Docker Hub":      {"dckr_pat_" + mix(27)},
+	"Artifactory":     {"AKCp" + mix(69)},
+	"Terraform":       {mix(14) + ".atlasv1." + mix(67)},
+	"HashiCorp Vault": {"hvs." + mix(95), "hvb." + mix(140)},
+	"Pulumi":          {"pul-" + hex(40)},
+	"Doppler":         {"dp.pt." + mix(43), "dp.st.prod." + mix(43), "dp.ct." + mix(43), "dp.sa." + mix(43)},
+	"1Password":       {"ops_eyJ" + mix(260)},
+	"CircleCI":        {"CCIPAT_" + mix(22) + "_" + hex(40)},
+	"SonarQube":       {"sqp_" + hex(40), "sqa_" + hex(40), "squ_" + hex(40)},
+	"Postman":         {"PMAK-" + hex(24) + "-" + hex(34)},
+	"Sentry":          {"sntryu_" + hex(64), "sntrys_eyJ" + mix(80) + "_" + mix(43)},
+	"Grafana":         {"glsa_" + mix(32) + "_" + hex(8), "glc_eyJ" + mix(80)},
+	"Dynatrace":       {"dt0c01." + strings.ToUpper(mix(24)) + "." + strings.ToUpper(mix(64))},
+	"Figma":           {"figd_" + mix(40), "figp_" + mix(40)},
+	"Linear":          {"lin_api_" + mix(40)},
+	"Notion":          {"ntn_12345678901" + mix(35)},
+	"Stripe":          {"sk_live_" + mix(24), "rk_live_" + mix(24), "whsec_" + mix(32)},
+	"Braintree":       {"access_token$production$" + hex(16) + "$" + hex(32)},
+	"Square":          {"sq0csp-" + mix(43), "sq0atp-" + mix(22)},
+	"Flutterwave":     {"FLWSECK-" + hex(32) + "-X"},
+	"Plaid":           {"access-production-3f9a1c7e-5b2d-8046-9a1c-" + hex(12)},
+	"Shopify":         {"shpat_" + hex(32), "shpca_" + hex(32), "shppa_" + hex(32), "shpss_" + hex(32)},
+	"EasyPost":        {"EZAK" + mix(54)},
+	"Shippo":          {"shippo_live_" + hex(40)},
+	"Slack":           {"xoxb-" + "123456789012-" + mix(24), "xapp-1-" + "A012-345-" + hex(32)},
+	"Telegram":        {"123456789:AA" + mix(33)},
+	"SendGrid":        {"SG." + mix(22) + "." + mix(43)},
+	"Mailgun":         {"key-" + hex(32)},
+	"Mailchimp":       {hex(32) + "-us12"},
+	"Brevo":           {"xkeysib-" + hex(64) + "-" + mix(16)},
+	"HubSpot":         {"pat-na1-3f9a1c7e-5b2d-8046-9a1c-" + hex(12), "pat-eu1-3f9a1c7e-5b2d-8046-9a1c-" + hex(12)},
+	"Facebook":        {"EAAB" + mix(120)},
+	"OpenAI":          {"sk-proj-" + mix(60), "sk-svcacct-" + mix(60), "sk-admin-" + mix(60), "sk-" + mix(20) + "T3BlbkFJ" + mix(20)},
+	"Anthropic":       {"sk-ant-api03-" + mix(93)},
+	"Hugging Face":    {"hf_" + text("abQwErTyUiOpLkJhGfDsZxCvBnM", 34)},
+	"OpenRouter":      {"sk-or-v1-" + hex(64)},
+	"Groq":            {"gsk_" + mix(52)},
+	"Replicate":       {"r8_" + mix(37)},
+	"xAI":             {"xai-" + mix(80)},
+	"Perplexity":      {"pplx-" + mix(48)},
+	"LangSmith":       {"lsv2_pt_" + hex(32) + "_" + hex(10)},
+}
+
+func TestServiceCredentials(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range contentRules {
+		for _, s := range r.services {
+			if len(serviceCases[s.name]) == 0 {
+				t.Errorf("no test for %s", s.name)
+			}
+			if !bytes.Contains(readme, []byte(s.name)) {
+				t.Errorf("the README does not name %s", s.name)
+			}
+			for _, key := range serviceCases[s.name] {
+				_, got := Content("example.com", []byte("x = \""+key+"\";"), "", "", false)
+				if len(got) != 1 || got[0].Rule != r.ID || !strings.HasPrefix(got[0].Evidence, s.name+" ") {
+					t.Errorf("%s: %+v for %s, want %s", s.name, got, key, r.ID)
+					continue
+				}
+				if len(got[0].Evidence) > len(s.name)+len(" 1234…1234") {
+					t.Errorf("%s: too much is shown: %s", s.name, got[0].Evidence)
+				}
+				if shown := Display("https://example.com/x/" + key); !strings.Contains(shown, urlx.Redacted) {
+					t.Errorf("shown in full: %s", shown)
+				}
+			}
+		}
+	}
+}
+
 // Test credentials are put together at run time, so that no scanner takes this
 // file for a leak.
 var contentCases = []struct{ name, body, want string }{
 	{"private key", "-----BEGIN RSA PRIVATE KEY-----\n" + strings.Repeat("MIIEowIBAAKCAQEA", 5), "private-key"},
 	{"private key in a script", `k="-----BEGIN PRIVATE KEY-----\n` + strings.Repeat("MIIEowIBAAKCAQEA", 5), "private-key"},
 	{"script that handles keys", `if(s.indexOf("-----BEGIN RSA PRIVATE KEY-----")>=0){parse(s)}`, ""},
-	{"AWS", `accessKeyId:"AKIA` + `QYLPMN5HHHFPZAM2"`, "service-token"},
+	{"AWS", `accessKeyId:"AKIA` + `QYLPMN5HHHFPZAM2"`, "cloud-credential"},
 	{"AWS example", `accessKeyId:"AKIA` + `IOSFODNN7EXAMPLE"`, ""},
-	{"GitHub", "token ghp_" + "x7Kq2mZ9pLw4Rt6Yv1Nb8Hc3Jd5Fg0Sa2Qe4", "service-token"},
-	{"Stripe", "sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc", "service-token"},
+	{"GitHub", "token ghp_" + "x7Kq2mZ9pLw4Rt6Yv1Nb8Hc3Jd5Fg0Sa2Qe4", "code-credential"},
+	{"Stripe", "sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc", "payment-credential"},
 	{"Slack webhook", "https://hooks.slack.com/services/" + "T02ABCDEF/B02ABCDEF/x7Kq2mZ9pLw4Rt6Yv1Nb8Hc3", "chat-webhook"},
 	{"Google", `key:"AIza` + `SyD4x7Kq2mZ9pLw4Rt6Yv1Nb8Hc3Jd5Fg0S"`, "google-key"},
 	{"JWT", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9P", "jwt"},
@@ -166,11 +324,46 @@ var contentCases = []struct{ name, body, want string }{
 	{"mail address after a URL", `<a href="https://example.com/">x</a> mail:me@example.com`, ""},
 	{".env", "APP_ENV=production\nAPP_KEY=base64:x7Kq2mZ9pLw4\nDB_HOST=db\n", "env-secret"},
 	{".env template", "APP_KEY=\nDB_PASSWORD=your_password_here\nDEBUG=0\n", ""},
+	{"properties file", "spring.datasource.password=tiger7\nserver.port=80\n", "env-secret"},
+	{"empty settings", "DB_PASSWORD=null\nAPI_KEY=${API_KEY}\nMAX_TOKEN=x\n", ""},
+	{"parameters", `<a href="/x?password=abcdefgh1&token=abcdefgh2">`, ""},
+	{"database settings", `"Server=db1;Database=shop;User Id=sa;Password=x7Kq2mZ9;"`, "connection-settings"},
+	{"JDBC", "jdbc:mysql://db1/shop?user=app&password=x7Kq2mZ9", "connection-settings"},
+	{"Supabase service key", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." + base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"supabase","ref":"abc","role":"service_role"}`)) + ".x7Kq2mZ9pLw4Rt6Y", "supabase-service-key"},
+	{"Supabase public key", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." + base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"supabase","ref":"abc","role":"anon"}`)) + ".x7Kq2mZ9pLw4Rt6Y", ""},
+	{"basic login", `headers:{"Authorization":"Basic YXBwOng3S3EybVo5"}`, "auth-header"},
+	{"fixed token", `x.setRequestHeader("Authorization","Bearer x7Kq2mZ9pLw4Rt6Y")`, "auth-header"},
+	{"login in btoa", `btoa("app:x7Kq2mZ9")`, "auth-header"},
+	{"login from variables", "{Authorization:`Bearer ${token}`,a:\"Authorization: Bearer YOUR_TOKEN_1\"};btoa(\"user:password\")", ""},
+	{"bcrypt hash", `{"hash":"$2y$10$` + `N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"}`, "password-hash"},
+	{"bcrypt hash from PHP", `{"hash":"$2y$10$` + `N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lh\/y"}`, "password-hash"},
+	{"password", `{user:"app",password:"Winter2025!"}`, "assigned-password"},
+	{"PHP password", `'password' => 'hY7kq2pw',`, "assigned-password"},
+	{"texts about passwords", `{password:"Passwort123",pwd:"input-2",passwd:"/reset/Step2",password:"Geheim"}`, ""},
+	{"filled password field", `<input type="password" name="p" value="x7Kq2m">`, "filled-password"},
+	{"filled password field, other order", `<input value='x7Kq2m' name=p type=password>`, "filled-password"},
+	{"password field", `<input type="password" name="p" value=""><input type="password" value="********"><input type="text" value="hello">`, ""},
+	{"comment", `<!-- test account: login = demo, password: demo1 -->`, "comment"},
+	{"comments without a login", `<!-- Forgot password link --><!-- login: --><p>password: x</p>`, ""},
+	{"server code", "<?php\n$db = 1;", "server-code"},
+	{"page about server code", `s="<?php echo 1"`, ""},
+	{"bucket", `<?xml version="1.0"?><ListBucketResult xmlns="x"><Name>a</Name>`, "storage-listing"},
+	{"personal fields", `{"name":"x","date_of_birth":"1990-04-01","iban":"DE89370400440532013000"}`, "personal-fields personal-fields"},
+	{"labels of personal fields", `{"date_of_birth":"Date of birth","iban":"IBAN","cvv":null}`, ""},
+	{"API description", `{"openapi":"3.0.1","info":{}}`, "api-description"},
+	{"GraphQL schema", `{"data":{"__schema":{"queryType":{"name":"Query"}}}}`, "api-description"},
+	{"signed address", "https://acme.blob.core.windows.net/files/a.pdf?sv=2024&sp=rl&sig=x7Kq2mZ9pLw4Rt6Yv1Nb8Hc3Jd5Fg0Sa2Qe4Tz6Um8%3D", "signed-address cloud-storage"},
+	{"identity pool", `IdentityPoolId:"eu-west-1:3f9a1c7e-5b2d-8046-9a1c-7e5b2d80463f"`, "identity-pool"},
+	{"key ID in a signed address", "https://a.example/x?X-Amz-Credential=ASIA" + "QYLPMN5HHHFPZAM2%2F20260101", ""},
 	{"assigned", `apiKey:"x7Kq2mZ9pLw4Rt6Yv1Nb"`, "assigned-secret"},
+	{"PHP constant", `define('X', 'x'); $c['secret_key'] = 'x7Kq2mZ9pLw4Rt6Yv1Nb';`, "assigned-secret"},
 	{"JSON", `{"client_secret": "x7Kq2mZ9pLw4Rt6Yv1Nb"}`, "assigned-secret"},
 	{"translated label", `{password:"forgot-password-link",secret:"SECRET_KEY_FIELD"}`, ""},
 	{"traceback", "<pre>Traceback (most recent call last)\n File", "error-details"},
-	{"SQL error", "SQLSTATE[42000]: Syntax error", "error-details"},
+	{"SQL error", "SQLSTATE[42000]: Syntax error", "database-error"},
+	{"JavaScript error", "TypeError: x\n    at Shop.find (/srv/app/shop.js:10:5)", "error-details server-path"},
+	{"phpinfo", "<html><title>phpinfo()</title>", "debug-output"},
+	{"Spring settings", `{"activeProfiles":["prod"],"propertySources":[]}`, "debug-output debug-output"},
 	{"listing", "<html><TITLE>Index of /backup</TITLE>", "directory-listing"},
 	{"private addresses", `host:"10.20.30.40", other:"192.168.1.5"`, "internal-ip internal-ip"},
 	{"private URL", `fetch("http://10.20.30.40:8080/api/v1")`, "internal-ip"},
@@ -191,8 +384,10 @@ var contentCases = []struct{ name, body, want string }{
 	{"Windows path", `at C:\inetpub\wwwroot\shop\x.aspx:12 "D:\\build\\agent\\x.cs"`, "server-path server-path"},
 	{"not a server path", `<a href="https://example.com/opt/in"> "/home" "/users/x/y.php" "A:\\n"`, ""},
 	{"cloud account", `"arn:aws:sns:eu-west-1:` + `404040505060:orders" x@acme-prod.iam.gserviceaccount.com`, "cloud-resource cloud-resource"},
+	{"cloud services", "https://a1b2c3.execute-api.eu-west-1.amazonaws.com/prod shop.x1.eu-west-1.rds.amazonaws.com", "cloud-resource cloud-resource"},
 	{"documentation account", `"arn:aws:iam::123456789012:role/x"`, ""},
 	{"storage", "https://acme-assets.s3.eu-west-1.amazonaws.com/a.png", "cloud-storage"},
+	{"other storage", "gs://acme-exports/x https://acme.fra1.digitaloceanspaces.com/y", "cloud-storage cloud-storage"},
 	{"ordinary page", "<html><body><form><input type=password name=password></form></body></html>", ""},
 }
 
@@ -202,7 +397,7 @@ func TestContent(t *testing.T) {
 		var got []string
 		for _, m := range matches {
 			got = append(got, m.Rule)
-			if Find(m.Rule).secret && len(m.Evidence) > 60 {
+			if r := Find(m.Rule); r.secret && r.ID != "chat-webhook" && r.ID != "connection-string" && len(m.Evidence) > 30 {
 				t.Errorf("%s: evidence is too long: %s", c.name, m.Evidence)
 			}
 		}
@@ -215,7 +410,7 @@ func TestContent(t *testing.T) {
 func TestContentEvidence(t *testing.T) {
 	key := "AKIA" + "QYLPMN5HHHFPZAM2"
 	_, got := Content("example.com", []byte("a\nb\n"+key+" "+key+"\npostgres://app:"+"x7Kq2mZ9@db.example.com/"), "", "", false)
-	want := []model.ContentMatch{{Rule: "service-token", Evidence: "AKIA…ZAM2", Line: 3, Count: 2},
+	want := []model.ContentMatch{{Rule: "cloud-credential", Evidence: "AWS AKIA…ZAM2", Line: 3, Count: 2},
 		{Rule: "connection-string", Evidence: "postgres://REDACTED@db.example.com", Line: 4, Count: 1}}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)
@@ -226,6 +421,43 @@ func TestContentEvidence(t *testing.T) {
 	}
 	if _, got := Content("example.com", []byte(many.String()), "", "", false); len(got) != maxPerRule {
 		t.Errorf("one page reports %d matches of a rule", len(got))
+	}
+}
+
+// A page can be full of matches. Without a limit on the parts that are
+// searched, these take 20 seconds and more.
+func TestContentTime(t *testing.T) {
+	for _, unit := range []string{".azurewebsites.net", "a.r2.dev", "eyJhbGciOiJIUzI1NiIsInR5."} {
+		start := time.Now()
+		Content("www.example.com", []byte(strings.Repeat(unit, 1<<20/len(unit))), "", "", false)
+		if d := time.Since(start); d > 12*time.Second {
+			t.Errorf("%s takes %s", unit, d)
+		}
+	}
+}
+
+// Text with many hints is searched in parts. No match may get lost, cut off or
+// counted twice where two parts meet.
+func TestContentLong(t *testing.T) {
+	var page strings.Builder
+	for i := range maxDetails {
+		fmt.Fprintf(&page, `%s"http://db%d.shop.corp:8080/%s";`, strings.Repeat("x.corpx ", 100+i), i, strings.Repeat("y", 385))
+	}
+	seen := map[string]bool{}
+	for start := range 10 { // the parts meet somewhere else each time
+		_, got := Content("example.com", []byte(strings.Repeat(" ", start*37)+page.String()), "", "", false)
+		if len(got) != maxDetails {
+			t.Fatalf("%d matches", len(got))
+		}
+		for _, m := range got {
+			seen[m.Evidence] = true
+			if m.Count != 1 || len(m.Evidence) != maxEvidence+len("…") {
+				t.Errorf("%+v", m)
+			}
+		}
+	}
+	if len(seen) != maxDetails {
+		t.Errorf("%d different matches", len(seen))
 	}
 }
 

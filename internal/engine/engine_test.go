@@ -435,7 +435,7 @@ func TestContentIsReadOnRequest(t *testing.T) {
 			var got []string
 			for _, p := range pages {
 				got = append(got, p.URL.Path)
-				if len(p.Matches) != 1 || p.Matches[0].Rule != "service-token" || p.Matches[0].Line != 2 || strings.Contains(p.Matches[0].Evidence, leakedKey) {
+				if len(p.Matches) != 1 || p.Matches[0].Rule != "cloud-credential" || p.Matches[0].Line != 2 || strings.Contains(p.Matches[0].Evidence, leakedKey) {
 					t.Errorf("%s: %+v", p.URL.Path, p.Matches)
 				}
 			}
