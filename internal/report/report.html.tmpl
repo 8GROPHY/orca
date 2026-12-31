@@ -29,7 +29,7 @@
 <dl>{{range .Facts}}{{if ne (index . 0) "Program"}}<div><dt>{{index . 0}}</dt><dd>{{index . 1}}</dd></div>{{end}}{{end}}</dl>
 </div>
 </header>
-<nav aria-label="Sections"><a href="#overview">Overview</a><a href="#leads">Leads</a><a href="#internal">Internal details</a><a href="#groups">Endpoints</a><a href="#hosts">Hosts</a><a href="#coverage">Coverage</a><a href="#patterns">Patterns</a></nav>
+<nav aria-label="Sections"><a href="#overview">Overview</a><a href="#first">Start here</a><a href="#leads">Leads</a><a href="#internal">Internal details</a><a href="#groups">Endpoints</a><a href="#code">In code</a><a href="#hosts">Hosts</a><a href="#coverage">Coverage</a><a href="#patterns">Patterns</a></nav>
 <main>
 {{- if not .Complete}}
 <p class="warning"><strong>Incomplete run.</strong> {{.Note}}</p>
@@ -67,6 +67,19 @@
 </div>
 {{- end}}
 </section>
+<section id="first">
+<h2>Look at these first</h2>
+<p>{{.TopNotice}}</p>
+{{- if .TopRows}}
+<div class="scroll"><table class="top"><thead><tr><th scope="col" class="num">Score</th><th scope="col">Endpoint</th><th scope="col">Why</th></tr></thead><tbody>
+{{- range .TopRows}}
+<tr><td class="score"><strong>{{.Score}}</strong><svg width="100%" height="4" aria-hidden="true"><rect class="one" width="{{.Width}}" height="4" rx="2"/></svg></td><td class="url">{{template "url" .Endpoint.Endpoint}}{{with .Title}}<br><span class="muted">{{.}}</span>{{end}}</td><td><ul class="why">{{range .Reasons}}<li><span class="points">{{if gt .Points 0}}+{{end}}{{.Points}}</span> {{.Why}}</li>{{end}}</ul></td></tr>
+{{- end}}
+</tbody></table></div>
+{{- else}}
+<p>No endpoint has a score.</p>
+{{- end}}
+</section>
 <section id="leads">
 <h2>Leads</h2>
 <p>Priority says what to look at first, not how severe a problem is. A page that answered only with 404 or 410 gets low priority, unless its address or content holds a credential.</p>
@@ -97,7 +110,7 @@
 <details open><summary><span class="what">{{.Title}}</span><span class="muted">{{.Detail}}</span><span class="n">{{len .Values}}</span></summary>
 <div class="scroll"><table class="details"><thead><tr><th scope="col">Value</th><th scope="col">Found on</th>{{if .Statuses}}<th scope="col">Status</th>{{end}}</tr></thead><tbody>
 {{- range .Rows}}
-<tr><td class="mono value">{{.Value}}</td><td class="url">{{with .On}}{{template "url" .URL}} <span class="muted">line {{.Line}}</span>{{else}}<span class="muted">its own URL</span>{{end}}{{if gt .More 0}} <span class="muted">and {{count .More "more page"}}</span>{{end}}</td>{{if $kind.Statuses}}<td>{{.Status}}</td>{{end}}</tr>
+<tr><td class="mono value">{{.Value}}</td><td class="url">{{with .On}}{{template "url" .URL}} <span class="muted">{{place .File .Line}}</span>{{else}}<span class="muted">its own URL</span>{{end}}{{if gt .More 0}} <span class="muted">and {{count .More "more page"}}</span>{{end}}</td>{{if $kind.Statuses}}<td>{{.Status}}</td>{{end}}</tr>
 {{- end}}
 </tbody></table></div>
 {{- with .Rest}}<p class="muted">{{.}}</p>{{end}}
@@ -108,12 +121,26 @@
 </section>
 <section id="groups">
 <h2>Endpoints by group</h2>
-<p>Endpoints with leads come first. Groups follow from the words in a URL, so they are a guess.</p>
+<p>Endpoints with the highest scores come first. Groups follow from the words in a URL, so they are a guess.</p>
 {{- range .Groups}}
 <details><summary><span class="what">{{.Title}}</span><span class="muted">{{.Detail}}</span><span class="n">{{.Endpoints}}</span></summary>
 <ul class="urls">{{range .Examples}}<li>{{template "url" .Endpoint}}{{if .Params}} <span class="muted">?{{range $i, $p := .Params}}{{if $i}}&amp;{{end}}{{$p}}{{end}}</span>{{end}}</li>{{end}}</ul>
 {{- with .Rest}}<p class="muted">{{.}}</p>{{end}}
 </details>
+{{- end}}
+</section>
+<section id="code">
+<h2>Endpoints named in code</h2>
+<p>{{.RouteNotice}}</p>
+{{- if .RouteRows}}
+<div class="scroll"><table><thead><tr><th scope="col">Method</th><th scope="col">Address</th><th scope="col">Parameters</th><th scope="col">Named in</th></tr></thead><tbody>
+{{- range .RouteRows}}
+<tr><td class="mono">{{.Method}}</td><td class="mono value">{{.Target}}</td><td class="mono value">{{range $i, $p := .Params}}{{if $i}}, {{end}}{{$p}}{{end}}</td><td class="url">{{template "url" .Page}} <span class="muted">{{.Place}}</span></td></tr>
+{{- end}}
+</tbody></table></div>
+{{- with .RouteRest}}<p class="muted">{{.}}</p>{{end}}
+{{- else}}
+<p>None found.</p>
 {{- end}}
 </section>
 <section id="hosts">

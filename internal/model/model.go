@@ -105,7 +105,8 @@ type Task struct {
 	JobSeq     int64     `json:"-"`
 	Tool       string    `json:"tool"`
 	Seed       string    `json:"seed"`
-	URLs       []string  `json:"-"` // all seeds of a follow-up task, starting with Seed
+	URLs       []string  `json:"-"`                 // all seeds of a follow-up task, starting with Seed
+	Purpose    string    `json:"purpose,omitempty"` // of a task that ORCA carries out itself
 	State      TaskState `json:"state"`
 	Attempts   int       `json:"attempts"`
 	StartedAt  time.Time `json:"started_at,omitzero"`
@@ -113,6 +114,13 @@ type Task struct {
 	Stats      TaskStats `json:"stats"`
 	Error      string    `json:"error,omitempty"`
 }
+
+// Purposes of ORCA's own tasks.
+const (
+	PurposeSourceMap = "source-map" // read the source maps that scripts name
+	PurposeProbe     = "probe"      // open endpoints that were found but never opened
+	PurposeGuess     = "guess"      // see whether addresses exist whose start the code does not show
+)
 
 // Host returns the host a task works on.
 func (t Task) Host() string {
@@ -162,6 +170,27 @@ type Observation struct {
 	ContentType string
 }
 
+// Route is an endpoint that a script, a form or an API description names. It
+// was read, not requested.
+type Route struct {
+	// Method is an HTTP method, or QUERY, MUTATION or SUBSCRIPTION for GraphQL.
+	// It is empty when the code does not say.
+	Method string `json:"method,omitempty"`
+	// Target is the address without its query. {name} stands for a part that is
+	// only known while the code runs, also when it starts with one, as in
+	// {API_URL}/users/{id}. For GraphQL it is the name of the operation.
+	Target string   `json:"target"`
+	Host   string   `json:"host,omitempty"` // empty when unknown
+	Params []string `json:"params"`
+	Source string   `json:"source"`         // such as javascript or source-map
+	File   string   `json:"file,omitempty"` // original source file in a source map
+	Line   int      `json:"line,omitempty"`
+	Page   string   `json:"found_on"` // the URL that was read
+
+	// URL is a complete address that could be opened, if there is one.
+	URL string `json:"-"`
+}
+
 // Rejected is an out-of-scope URL kept for information only.
 type Rejected struct {
 	URL    string `json:"url"`
@@ -186,17 +215,22 @@ const (
 type ContentMatch struct {
 	Rule     string `json:"rule"`
 	Evidence string `json:"evidence"`
+	File     string `json:"file,omitempty"` // original source file in a source map
 	Line     int    `json:"line"`
 	Count    int    `json:"count"`
 }
 
-// Content is what reading one response for patterns gave.
+// Content is what reading one response gave.
 type Content struct {
 	URL     urlx.URL
 	Method  string
 	Status  int
 	State   ContentState
+	Size    int64  // decompressed
+	Hash    string // of the complete body; empty when it could not be read
+	Title   string // of an HTML page
 	Matches []ContentMatch
+	Routes  []Route
 }
 
 // PageMatches are the patterns found on one page.
@@ -217,7 +251,11 @@ type Batch struct {
 
 // Len returns the number of items in the batch.
 func (b *Batch) Len() int {
-	return len(b.Discoveries) + len(b.Observations) + len(b.Rejected) + len(b.Contents)
+	n := len(b.Discoveries) + len(b.Observations) + len(b.Rejected) + len(b.Contents)
+	for _, c := range b.Contents {
+		n += len(c.Matches) + len(c.Routes)
+	}
+	return n
 }
 
 // Provenance is one deduplicated discovery event of an exported URL.
@@ -233,16 +271,29 @@ type ObservedResponse struct {
 	Method      string `json:"method"`
 	Status      int    `json:"status"`
 	ContentType string `json:"content_type,omitempty"`
+	Size        int64  `json:"size,omitempty"`
+	Title       string `json:"title,omitempty"`
+	// Hash identifies the content: the first 16 characters of its SHA-256.
+	Hash string `json:"hash,omitempty"`
 
 	Content ContentState `json:"-"`
+}
+
+// CommonAnswer is a response that many endpoints of a host share, such as the
+// page of a single-page app that answers every address.
+type CommonAnswer struct {
+	Host      string
+	Hash      string
+	Endpoints int
 }
 
 // URLRecord is a canonical URL as seen by one run.
 type URLRecord struct {
 	URL              urlx.URL
 	RegisteredDomain string
-	FirstSeen        time.Time
+	FirstSeen        time.Time // in the run
 	LastSeen         time.Time
+	KnownSince       time.Time // in any run of the program
 	Tools            []string
 	Provenance       []Provenance
 	Observed         []ObservedResponse
@@ -257,6 +308,7 @@ type JobStats struct {
 	URLsByTool   map[string]int64 `json:"urls_by_tool"`
 	MultiTool    int64            `json:"urls_found_by_multiple_tools"`
 	OutOfScope   int64            `json:"out_of_scope_urls"`
+	Routes       int64            `json:"routes"` // named by scripts, forms and API descriptions
 	Requests     int64            `json:"requests"`
 	Blocked      map[string]int   `json:"blocked_requests"`
 	TasksByState map[string]int64 `json:"tasks_by_state"`

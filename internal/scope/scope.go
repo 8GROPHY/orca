@@ -22,6 +22,7 @@ type Rule struct {
 	port   int // 0 means any port
 	scheme string
 	path   string
+	open   bool // an exclusion of every path that starts with path
 	prefix netip.Prefix
 }
 
@@ -49,8 +50,8 @@ func ParseRule(text string, exclude bool) (Rule, error) {
 		if strings.Contains(trimmed, "*") {
 			return r, fmt.Errorf("scope rule %q: only a trailing * is supported in URL rules", s)
 		}
-		if trimmed != s && !strings.HasSuffix(trimmed, "/") {
-			return r, fmt.Errorf("scope rule %q: a trailing * must follow a slash", s)
+		if r.open = trimmed != s && !strings.HasSuffix(trimmed, "/"); r.open && !exclude {
+			return r, fmt.Errorf("scope rule %q: a trailing * must follow a slash, except in an exclusion", s)
 		}
 		u, err := urlx.Parse(trimmed)
 		if err != nil {
@@ -62,6 +63,9 @@ func ParseRule(text string, exclude bool) (Rule, error) {
 		r.kind, r.host, r.port, r.scheme = kindURL, u.Host, u.Port, u.Scheme
 		r.path = strings.TrimRight(decodePath(u.Path), "/")
 		r.Pattern = u.Origin() + u.Path
+		if r.open {
+			r.Pattern += "*"
+		}
 		return r, nil
 	}
 	if p, err := netip.ParsePrefix(s); err == nil {
@@ -246,7 +250,7 @@ func (r Rule) excludesURL(u urlx.URL, readings []string) bool {
 	}
 	want := strings.ToLower(r.path)
 	for _, p := range readings {
-		if underPath(strings.ToLower(p), want) {
+		if p = strings.ToLower(p); underPath(p, want) || r.open && strings.HasPrefix(p, want) {
 			return true
 		}
 	}

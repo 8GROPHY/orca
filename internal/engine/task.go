@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/8GROPHY/orca/internal/adapter"
-	"github.com/8GROPHY/orca/internal/analyze"
 	"github.com/8GROPHY/orca/internal/model"
 	"github.com/8GROPHY/orca/internal/proxy"
 	"github.com/8GROPHY/orca/internal/store"
@@ -87,10 +86,6 @@ func (x *execution) runTask(ctx context.Context, t model.Task) error {
 }
 
 func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res adapter.Result, err error) {
-	a, err := adapter.Get(t.Tool)
-	if err != nil {
-		return res, adapter.Permanent(err)
-	}
 	// Scope is checked again here because it may have changed since planning.
 	if len(t.URLs) > 0 {
 		t.URLs = slices.DeleteFunc(t.URLs, func(u string) bool { return x.checkSeed(u) != nil })
@@ -103,6 +98,13 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res ada
 		}
 	} else if err := x.checkSeed(t.Seed); err != nil {
 		return res, err
+	}
+	if t.Tool == adapter.Builtin {
+		return x.open(ctx, t, s)
+	}
+	a, err := adapter.Get(t.Tool)
+	if err != nil {
+		return res, adapter.Permanent(err)
 	}
 	dir, err := os.MkdirTemp("", "orca-task-")
 	if err != nil {
@@ -232,6 +234,7 @@ type sink struct {
 	observed                    int64
 	blocked                     map[string]int
 	budgetHit                   bool
+	copies                      map[string]map[string]bool // addresses by the content of their page, see repeated
 }
 
 func (s *sink) finding(f adapter.Finding) error {
@@ -245,6 +248,7 @@ func (s *sink) finding(f adapter.Finding) error {
 	return s.add(u, f.Source, f.Parent)
 }
 
+// add records a URL that the tool found, or its refusal.
 func (s *sink) add(u urlx.URL, source, parent string) error {
 	if d := s.x.gate.Check(u); !d.Allowed {
 		s.rejected++
@@ -259,22 +263,13 @@ func (s *sink) add(u urlx.URL, source, parent string) error {
 		}
 	}
 	s.batch.Discoveries = append(s.batch.Discoveries, model.Discovery{URL: u, Tool: s.tool, Source: source, Parent: parent, Seen: time.Now(),
-		CrossHost: s.active() && u.Host != s.host})
+		CrossHost: adapter.IsActive(s.tool) && u.Host != s.host})
 	return s.maybeFlush()
 }
 
-func (s *sink) active() bool {
-	a, err := adapter.Get(s.tool)
-	return err == nil && a.Mode() == adapter.Active
-}
-
 func (s *sink) hooks() proxy.Hooks {
-	var content func(proxy.Content)
-	if s.x.content {
-		content = s.content
-	}
 	return proxy.Hooks{
-		OnlyNew: s.onlyNew, Content: content,
+		OnlyNew: s.onlyNew, Content: s.content, Named: s.named, Repeated: s.repeated,
 		Request: func() { s.mu.Lock(); s.requests++; s.mu.Unlock() },
 		Observe: func(o model.Observation) {
 			s.mu.Lock()
@@ -302,16 +297,6 @@ func (s *sink) hooks() proxy.Hooks {
 			}
 		},
 	}
-}
-
-// content reads a response for patterns. Only shortened evidence is kept, never
-// the response itself.
-func (s *sink) content(c proxy.Content) {
-	state, matches := analyze.Content(c.URL.Host, c.Body, c.Type, c.Encoding, c.Truncated)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.batch.Contents = append(s.batch.Contents, model.Content{URL: c.URL, Method: c.Method, Status: c.Status, State: state, Matches: matches})
-	_ = s.maybeFlush() // the error is kept and returned by flush
 }
 
 func (s *sink) maybeFlush() error {
@@ -346,7 +331,7 @@ func (s *sink) verdict(tool string, res adapter.Result) error {
 	if warnings := slices.Concat(s.warnings, res.Warnings); res.Findings == 0 && s.answered == 0 && len(warnings) > 0 {
 		return fmt.Errorf("no archive answered: %s", strings.Join(warnings, ", "))
 	}
-	if s.active() && s.observed == 0 && !s.budgetHit {
+	if adapter.IsActive(tool) && s.observed == 0 && !s.budgetHit && (tool != adapter.Builtin || res.Findings == 0) {
 		return errNoAnswer
 	}
 	return nil

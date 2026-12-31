@@ -13,6 +13,18 @@ CREATE TABLE content_matches (
 ) STRICT, WITHOUT ROWID;
 `, `
 ALTER TABLE jobs ADD COLUMN output TEXT NOT NULL DEFAULT '{}';
+`, `
+ALTER TABLE observations ADD COLUMN size INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE observations ADD COLUMN hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE observations ADD COLUMN title TEXT NOT NULL DEFAULT '';
+ALTER TABLE content_matches ADD COLUMN file TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN purpose TEXT NOT NULL DEFAULT '';
+CREATE TABLE routes (
+  job INTEGER NOT NULL REFERENCES jobs(seq), url_id INTEGER NOT NULL REFERENCES urls(id),
+  source TEXT NOT NULL, method TEXT NOT NULL, target TEXT NOT NULL, host TEXT NOT NULL,
+  params TEXT NOT NULL, file TEXT NOT NULL, line INTEGER NOT NULL,
+  PRIMARY KEY (job, url_id, source, method, target)
+) STRICT, WITHOUT ROWID;
 `}
 
 const schemaV1 = `

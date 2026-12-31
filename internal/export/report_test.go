@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/8GROPHY/orca/internal/intel"
 	"github.com/8GROPHY/orca/internal/model"
 	"github.com/8GROPHY/orca/internal/report"
 	"github.com/8GROPHY/orca/internal/store"
@@ -229,11 +230,11 @@ func TestReportContent(t *testing.T) {
 
 	// A filter narrows the report too. A page that no tool listed has no tool.
 	for name, tc := range map[string]struct {
-		f         store.Filter
+		f         intel.Filter
 		endpoints int
 	}{
-		"host": {store.Filter{Host: "a.example.com"}, 1}, "domain": {store.Filter{Domain: "example.com"}, 10},
-		"tool": {store.Filter{Tool: "katana"}, 8}, "javascript": {store.Filter{JavaScript: true}, 1}, "params": {store.Filter{Params: true}, 1},
+		"host": {intel.Filter{Filter: store.Filter{Host: "a.example.com"}}, 1}, "domain": {intel.Filter{Filter: store.Filter{Domain: "example.com"}}, 10},
+		"tool": {intel.Filter{Tool: "katana"}, 8}, "javascript": {intel.Filter{JavaScript: true}, 1}, "params": {intel.Filter{Params: true}, 1},
 	} {
 		r := parseReport(t, write(t, s, j, Options{Formats: []string{"txt"}, Report: []string{"json"}, Filter: tc.f}))
 		if r.Totals.Endpoints != tc.endpoints {
@@ -296,7 +297,7 @@ func TestReportListsInternalDetails(t *testing.T) {
 		t.Errorf("internal hosts became results:\n%s", urls)
 	}
 	// A report about one host cannot tell what the run contacted.
-	dir = write(t, s, j, Options{Formats: []string{"txt"}, Report: []string{"md"}, Filter: store.Filter{Host: "example.com"}})
+	dir = write(t, s, j, Options{Formats: []string{"txt"}, Report: []string{"md"}, Filter: intel.Filter{Filter: store.Filter{Host: "example.com"}}})
 	if text := read(t, dir, "report.md"); !strings.Contains(text, "`dev.example.com`") || strings.Contains(text, "| recorded only |") {
 		t.Error("a filtered report is wrong about internal hosts")
 	}

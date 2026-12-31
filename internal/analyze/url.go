@@ -26,6 +26,22 @@ func (s GroupSet) IDs() []string {
 	return out
 }
 
+// Static reports whether the endpoint is a static file.
+func (s GroupSet) Static() bool { return s.Has(groupStatic) }
+
+// GroupByID returns the set that holds one group.
+func GroupByID(id string) (GroupSet, bool) {
+	for i, g := range Groups {
+		if g.ID == id {
+			return 1 << i, true
+		}
+	}
+	return 0, false
+}
+
+// Script reports whether the endpoint is a script.
+func (s GroupSet) Script() bool { return s.Has(groupScript) }
+
 // Hit is a rule that matched a URL.
 type Hit struct {
 	Rule *Rule
@@ -52,6 +68,9 @@ func Path(u urlx.URL, registeredDomain string) (GroupSet, []Hit) {
 		if r.area && (script || static) {
 			continue // the scripts and images of an admin page are not the page
 		}
+		if !possible(text, r.needs) {
+			continue
+		}
 		loc := r.re.FindStringIndex(text)
 		if loc == nil {
 			continue
@@ -73,7 +92,7 @@ func Path(u urlx.URL, registeredDomain string) (GroupSet, []Hit) {
 		return set | 1<<groupStatic, hits
 	}
 	for i, g := range Groups {
-		if g.re != nil && g.re.MatchString(text) {
+		if g.re != nil && possible(text, g.needs) && g.re.MatchString(text) {
 			set |= 1 << i
 		}
 	}
@@ -123,6 +142,9 @@ func area(path string, end int) string {
 
 var idSegment = regexp.MustCompile(`^([0-9]+|[0-9a-fA-F]{16,}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$`)
 
+// IsID reports whether a path segment is a number or a hexadecimal ID.
+func IsID(segment string) bool { return idSegment.MatchString(segment) }
+
 // template replaces path segments that are numbers or hexadecimal IDs.
 func template(target string) string {
 	head, rest, _ := strings.Cut(target, "://")
@@ -153,7 +175,7 @@ func Query(r model.URLRecord) []Hit {
 			}
 			continue
 		}
-		if !rule.re.MatchString(low) {
+		if !possible(low, rule.needs) || !rule.re.MatchString(low) {
 			continue
 		}
 		names := paramNames(rule, full, low)
@@ -185,7 +207,7 @@ func ContentHit(u urlx.URL, m model.ContentMatch) (Hit, bool) {
 	}
 	h := Hit{Rule: r, Target: u.Normalized, Key: u.Host + " " + m.Evidence, Evidence: m.Evidence}
 	if r.everyPage {
-		h.Key = template(u.Origin()+u.Path) + " " + m.Evidence
+		h.Key = template(u.Origin() + u.Path) // every line of a stack trace matches
 	}
 	return h, true
 }
@@ -200,6 +222,9 @@ const maxNames = 5
 
 // paramNames lists the parameters that a rule matches.
 func paramNames(rule *Rule, text, low string) string {
+	if !possible(low, rule.needs) {
+		return ""
+	}
 	var out []string
 	for _, loc := range rule.re.FindAllStringIndex(low, maxNames) {
 		name := "user name and password"

@@ -88,6 +88,7 @@ type valueDoc struct {
 
 type placeDoc struct {
 	URL  string `json:"url"`
+	File string `json:"file,omitempty"`
 	Line int    `json:"line,omitempty"` // 0 when the URL itself matched
 }
 
@@ -155,6 +156,8 @@ type document struct {
 	Hosts     []hostDoc      `json:"hosts"`
 	Internal  []detailsDoc   `json:"internal_details"`
 	Rules     []ruleDoc      `json:"rules"`
+	Top       []Endpoint     `json:"look_first"`
+	Routes    []model.Route  `json:"routes"`
 
 	answers [answers]int
 }
@@ -166,7 +169,8 @@ var answerNames = [answers][2]string{
 }
 
 func (c *Collector) document(run Run) document {
-	d := document{Schema: 1, Notice: Notice, Run: run, Redacted: !c.secrets, answers: c.answers, Answers: map[string]int{}, Groups: []groupDoc{}, Hosts: []hostDoc{}}
+	d := document{Schema: 1, Notice: Notice, Run: run, Redacted: !c.secrets, answers: c.answers, Answers: map[string]int{}, Groups: []groupDoc{}, Hosts: []hostDoc{},
+		Top: c.top.List(), Routes: append([]model.Route{}, c.routes...)}
 	d.Totals = Totals{Endpoints: c.endpoints, URLs: c.urls, Hosts: len(c.hosts)}
 	for i, n := range c.answers {
 		d.Answers[answerNames[i][0]] = n
@@ -174,7 +178,7 @@ func (c *Collector) document(run Run) document {
 	d.Responses = contentDoc{Read: c.content[model.ContentRead], Partial: c.content[model.ContentPartial],
 		Unreadable: c.content[model.ContentUnreadable], Media: c.content[model.ContentMedia], NotRead: c.content[model.ContentNotRead]}
 	for i, g := range analyze.Groups {
-		d.Groups = append(d.Groups, groupDoc{ID: g.ID, Title: g.Title, Detail: g.Detail, Endpoints: c.groups[i], Grep: g.Grep(), examples: c.examples[i]})
+		d.Groups = append(d.Groups, groupDoc{ID: g.ID, Title: g.Title, Detail: g.Detail, Endpoints: c.groups[i], Grep: g.Grep(), examples: c.examples[i].List()})
 	}
 
 	byHost := map[string]*Counts{}
@@ -258,7 +262,7 @@ func (c *Collector) internal(rules []ruleDoc, run Run) []detailsDoc {
 				}
 				v.Pages += l.Endpoints
 				if len(v.On) < maxPlaces {
-					v.On = append(v.On, placeDoc{URL: l.Target, Line: l.Line})
+					v.On = append(v.On, placeDoc{URL: l.Target, File: l.File, Line: l.Line})
 				}
 			}
 		}
@@ -302,7 +306,7 @@ func (d *document) coverage() []string {
 		}
 		out = append(out, text)
 	case r.NotRead > 0:
-		out = append(out, "This run did not read the content of pages, so leaks inside pages and scripts are missing here. Start a new run with --report to include them.")
+		out = append(out, "This run did not read the content of pages, because an older version of ORCA made it. Leaks inside pages and scripts are missing here.")
 	default:
 		out = append(out, "ORCA requested none of these pages itself, so nothing is known about their content.")
 	}
@@ -359,16 +363,40 @@ func (l *Lead) answerText() string {
 func (l *Lead) found() string {
 	s := l.Evidence
 	if l.Line > 0 {
-		s += fmt.Sprintf(" (line %d)", l.Line)
+		s += " (" + place(l.File, l.Line) + ")"
 	}
 	return s
 }
 
+// place names a line, and the original file for a source map.
+func place(file string, line int) string {
+	return strings.TrimSpace(fmt.Sprintf("%s line %d", file, line))
+}
+
+// routeRows are the routes that the readable formats list: those that say how
+// to send a request come first.
+func (d document) routeRows() (rows []model.Route, rest string) {
+	rows = slices.Clone(d.Routes)
+	slices.SortStableFunc(rows, func(a, b model.Route) int { return known(b) - known(a) })
+	if n := len(rows) - maxRows; n > 0 {
+		return rows[:maxRows], moreText(n, "endpoint")
+	}
+	return rows, ""
+}
+
+func known(r model.Route) int {
+	n := 0
+	if r.Method != "" && r.Method != "GET" {
+		n += 2
+	}
+	if len(r.Params) > 0 {
+		n++
+	}
+	return n
+}
+
 // Write finishes the analysis and writes the selected formats into root.
 func (c *Collector) Write(root string, run Run) (Totals, error) {
-	if err := c.flush(); err != nil {
-		return Totals{}, errors.Join(err, c.Close())
-	}
 	d := c.document(run)
 	for _, format := range c.formats {
 		var err error

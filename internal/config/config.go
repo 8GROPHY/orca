@@ -59,6 +59,7 @@ type Profile struct {
 	Headless           bool     `yaml:"headless" json:"headless"`
 	ExpandHosts        int      `yaml:"expand_hosts" json:"expand_hosts"`
 	FollowURLs         int      `yaml:"follow_urls" json:"follow_urls"`
+	ProbeURLs          int      `yaml:"probe_urls" json:"probe_urls"`
 }
 
 // Program holds per-program ceilings and request headers.
@@ -91,8 +92,31 @@ type Config struct {
 	Output   Output             `yaml:"output"`
 	Tools    map[string]Tool    `yaml:"tools"`
 	Resolve  map[string]string  `yaml:"resolve"`
+	Scoring  Scoring            `yaml:"scoring"`
+	Notify   Notify             `yaml:"notify"`
 	Profiles map[string]Profile `yaml:"-"`
 	Programs map[string]Program `yaml:"programs"`
+}
+
+// Notify says where orca monitor sends its messages.
+type Notify struct {
+	URL      string `yaml:"url"`       // webhook; ${VAR} is replaced from the environment
+	Format   string `yaml:"format"`    // slack, discord or json; empty: from the address
+	MinScore int    `yaml:"min_score"` // of new endpoints that are worth a message
+}
+
+// Scoring changes how endpoints are scored.
+type Scoring struct {
+	Weights map[string]int `yaml:"weights"` // replace built-in weights by name
+	Rules   []ScoreRule    `yaml:"rules"`
+}
+
+// ScoreRule gives points to endpoints whose address or parameters match.
+type ScoreRule struct {
+	Name    string `yaml:"name"`
+	Pattern string `yaml:"pattern"` // regular expression, in any case
+	Score   int    `yaml:"score"`   // may be negative
+	Tag     string `yaml:"tag"`
 }
 
 // Default returns the built-in configuration.
@@ -107,7 +131,7 @@ func Default() Config {
 			"standard": {Tools: all, Depth: 3, Concurrency: 10, RatePerHost: 10, RateTotal: 50,
 				MaxRequestsPerHost: 5000, Timeout: Duration(20 * time.Minute), Retries: 2, JavaScript: true, ExpandHosts: 10, FollowURLs: 200},
 			"deep": {Tools: all, Depth: 5, Concurrency: 10, RatePerHost: 10, RateTotal: 50,
-				MaxRequestsPerHost: 50000, Timeout: Duration(90 * time.Minute), Retries: 2, JavaScript: true, ExpandHosts: 50, FollowURLs: 2000},
+				MaxRequestsPerHost: 50000, Timeout: Duration(90 * time.Minute), Retries: 2, JavaScript: true, ExpandHosts: 50, FollowURLs: 2000, ProbeURLs: 2000},
 		},
 	}
 }
@@ -259,6 +283,7 @@ func (p Profile) Validate() error {
 	check(time.Duration(p.Timeout) >= 10*time.Second && time.Duration(p.Timeout) <= 24*time.Hour, "timeout must be between 10s and 24h")
 	check(p.Retries >= 0 && p.Retries <= 10, "retries must be between 0 and 10")
 	check(p.ExpandHosts >= 0 && p.ExpandHosts <= 10000, "expand_hosts must be between 0 and 10000")
+	check(p.ProbeURLs >= 0 && p.ProbeURLs <= 100000, "probe_urls must be between 0 and 100000")
 	check(p.FollowURLs >= 0 && p.FollowURLs <= 100000, "follow_urls must be between 0 and 100000")
 	return errors.Join(errs...)
 }
@@ -280,20 +305,29 @@ func (p Profile) Capped(pr Program) Profile {
 	return p
 }
 
+// ExpandEnv substitutes ${VAR} references. It fails when a variable is not set.
+func ExpandEnv(value string, getenv func(string) string) (string, error) {
+	var missing string
+	v := envRefRE.ReplaceAllStringFunc(value, func(m string) string {
+		got := getenv(m[2 : len(m)-1])
+		if got == "" {
+			missing = m
+		}
+		return got
+	})
+	if missing != "" {
+		return "", fmt.Errorf("environment variable %s is not set", missing)
+	}
+	return v, nil
+}
+
 // ExpandHeaders substitutes ${VAR} references and validates the result.
 func (pr Program) ExpandHeaders(getenv func(string) string) (http.Header, error) {
 	h := http.Header{}
 	for name, value := range pr.Headers {
-		var missing string
-		v := envRefRE.ReplaceAllStringFunc(value, func(m string) string {
-			got := getenv(m[2 : len(m)-1])
-			if got == "" {
-				missing = m
-			}
-			return got
-		})
-		if missing != "" {
-			return nil, fmt.Errorf("header %s: environment variable %s is not set", name, missing)
+		v, err := ExpandEnv(value, getenv)
+		if err != nil {
+			return nil, fmt.Errorf("header %s: %w", name, err)
 		}
 		if !tokenRE.MatchString(name) || strings.ContainsAny(v, "\r\n\x00") {
 			return nil, fmt.Errorf("header %q is not a valid HTTP header", name)

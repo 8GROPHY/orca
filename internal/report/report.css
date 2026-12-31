@@ -57,6 +57,10 @@ i.answer0{background:var(--a0)}i.answer1{background:var(--a1)}i.answer2{backgrou
 table{width:100%;border-collapse:collapse;font-size:13.5px}
 th{text-align:left;color:var(--soft);font-weight:500}
 td,th{padding:7px 12px 7px 0;border-bottom:1px solid var(--line);vertical-align:top}
+table.top td{padding-top:10px;padding-bottom:10px}
+.score{width:4.5rem;text-align:right;font-variant-numeric:tabular-nums}.score strong{font-size:18px}.score svg{display:block;background:var(--line);border-radius:2px}.score rect{stroke:none}
+.why{margin:0;padding:0;list-style:none}.why li{overflow-wrap:anywhere}
+.points{display:inline-block;min-width:2.4rem;color:var(--soft);font-variant-numeric:tabular-nums}
 .num{text-align:right;font-variant-numeric:tabular-nums}
 .heat{border-collapse:separate;border-spacing:2px}
 .heat th,.heat td{padding:6px 8px;border:0}

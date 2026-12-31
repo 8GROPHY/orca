@@ -67,9 +67,6 @@ type Engine struct {
 	// Program returns the configured ceilings and headers of a program.
 	Program func(name string) config.Program
 	Getenv  func(string) string
-	// ReadContent looks for leaks in the responses that the crawlers receive,
-	// also in a run that was created without it.
-	ReadContent bool
 	// Progress, when set, is called after every task, one call at a time.
 	Progress func(model.Task)
 
@@ -87,9 +84,6 @@ const (
 type settings struct {
 	Profile config.Profile    `json:"profile"`
 	Resolve map[string]string `json:"resolve,omitempty"`
-	// ReadContent applies the report's patterns to the responses that the
-	// crawlers receive.
-	ReadContent bool `json:"read_content,omitempty"`
 }
 
 // Request describes a new run.
@@ -99,8 +93,27 @@ type Request struct {
 	Profile     config.Profile
 	Resolve     map[string]string
 	Targets     []model.Target
-	ReadContent bool // see Engine.ReadContent
 	Output      model.JobOutput
+}
+
+// Repeat returns the request for a new run like job: with the same targets,
+// settings and output, but with the scope and the ceilings of today.
+func (e *Engine) Repeat(ctx context.Context, job model.Job) (Request, error) {
+	var set settings
+	if err := json.Unmarshal(job.Settings, &set); err != nil {
+		return Request{}, fmt.Errorf("settings of run %s: %w", job.ID, err)
+	}
+	p, err := e.Store.Program(ctx, job.Program)
+	if err != nil {
+		return Request{}, err
+	}
+	targets, err := e.Store.Targets(ctx, job.Seq)
+	if err != nil {
+		return Request{}, err
+	}
+	targets = slices.DeleteFunc(targets, func(t model.Target) bool { return t.Kind == target.KindInvalid || t.Kind == target.KindDiscovered })
+	return Request{Program: p, ProfileName: job.Profile, Profile: set.Profile.Capped(e.Program(job.Program)), Resolve: set.Resolve,
+		Targets: targets, Output: job.Output}, nil
 }
 
 // LoadPolicy builds the policy of a scope revision (0 means current).
@@ -204,7 +217,7 @@ func (e *Engine) Create(ctx context.Context, req Request) (model.Job, []model.Ta
 	slices.SortFunc(tasks, func(a, b model.Task) int {
 		return cmp.Or(cmp.Compare(slices.Index(req.Profile.Tools, a.Tool), slices.Index(req.Profile.Tools, b.Tool)), strings.Compare(a.Seed, b.Seed))
 	})
-	snap, err := json.Marshal(settings{Profile: req.Profile, Resolve: req.Resolve, ReadContent: req.ReadContent})
+	snap, err := json.Marshal(settings{Profile: req.Profile, Resolve: req.Resolve})
 	if err != nil {
 		return job, targets, err
 	}

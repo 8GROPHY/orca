@@ -8,11 +8,13 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -75,6 +77,7 @@ type fixture struct {
 	base   string // http://example.test:PORT
 	mu     sync.Mutex
 	hits   map[string]int
+	pages  map[string]string // bodies by path; the extension decides the type
 }
 
 func newFixture(t *testing.T, rules ...string) *fixture {
@@ -83,7 +86,13 @@ func newFixture(t *testing.T, rules ...string) *fixture {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.hits[r.URL.Path]++
+		body, ok := f.pages[r.URL.Path]
 		f.mu.Unlock()
+		if ok {
+			w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(r.URL.Path)))
+			io.WriteString(w, body)
+			return
+		}
 		io.WriteString(w, "ok")
 		if strings.HasSuffix(r.URL.Path, "-leak") {
 			io.WriteString(w, "\nkey = "+leakedKey+"\n")
@@ -434,58 +443,42 @@ func TestBudgetCoversTheWholeRun(t *testing.T) {
 // leakedKey has the format of an AWS key ID. It is made up.
 const leakedKey = "AKIA" + "Q3EGR7XTKB5WZAM2"
 
-// ORCA reads pages for the report only when a report was asked for, at the
-// start or when the run is resumed, and never keeps what it read.
-func TestContentIsReadOnRequest(t *testing.T) {
-	for name, tc := range map[string]struct {
-		request, resume bool
-		want            []string // pages with a match
-	}{
-		"never": {false, false, nil}, "from the start": {true, false, []string{"/a-leak", "/c-leak"}}, "when resumed": {false, true, []string{"/c-leak"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFixture(t)
-			f.engine.Workers = 1
-			ctx, interrupt := context.WithCancel(t.Context())
-			defer interrupt()
-			f.runner.fn = func(_ context.Context, _ string, s adapter.Spec, _ int, emit func(string) error) (adapter.Result, error) {
-				if strings.HasSuffix(s.Seed, "/b") {
-					interrupt() // between the two pages with a match
-				}
-				return adapter.Result{}, emit(s.Seed)
-			}
-			p := config.Default().Profiles["standard"]
-			p.Tools, p.ExpandHosts, p.RatePerHost, p.RateTotal = []string{"katana"}, 0, 1000, 10000
-			j, _, err := f.engine.Create(t.Context(), Request{Program: f.prog, ProfileName: "test", Profile: p, ReadContent: tc.request,
-				Resolve: map[string]string{"example.test": "127.0.0.1"}, Targets: []model.Target{target.Parse(f.base + "/a-leak"), target.Parse(f.base + "/b"), target.Parse(f.base + "/c-leak")}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if st := f.run(ctx, j.ID); st != model.JobPaused {
-				t.Fatalf("state %s", st)
-			}
-			f.engine.ReadContent = tc.resume
-			if st := f.run(t.Context(), j.ID); st != model.JobCompleted {
-				t.Fatalf("state %s", st)
-			}
-			pages, err := f.store.ContentMatches(t.Context(), j.Seq, store.Filter{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, p := range pages {
-				got = append(got, p.URL.Path)
-				if len(p.Matches) != 1 || p.Matches[0].Rule != "cloud-credential" || p.Matches[0].Line != 2 || strings.Contains(p.Matches[0].Evidence, leakedKey) {
-					t.Errorf("%s: %+v", p.URL.Path, p.Matches)
-				}
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("pages with a match %q, want %q", got, tc.want)
-			}
-			if f.hits["/a-leak"] != 1 || f.hits["/c-leak"] != 1 {
-				t.Errorf("reading pages changed the requests: %v", f.hits)
-			}
-		})
+// ORCA reads the pages that crawlers open, also after a run was resumed, sends
+// no requests of its own for that, and never keeps a credential.
+func TestContentIsRead(t *testing.T) {
+	f := newFixture(t)
+	f.engine.Workers = 1
+	ctx, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+	f.runner.fn = func(_ context.Context, _ string, s adapter.Spec, _ int, emit func(string) error) (adapter.Result, error) {
+		if strings.HasSuffix(s.Seed, "/b") {
+			interrupt() // between the two pages with a match
+		}
+		return adapter.Result{}, emit(s.Seed)
+	}
+	j := f.mustCreate([]string{"katana"}, f.base+"/a-leak", f.base+"/b", f.base+"/c-leak")
+	if st := f.run(ctx, j.ID); st != model.JobPaused {
+		t.Fatalf("state %s", st)
+	}
+	if st := f.run(t.Context(), j.ID); st != model.JobCompleted {
+		t.Fatalf("state %s", st)
+	}
+	pages, err := f.store.ContentMatches(t.Context(), j.Seq, store.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range pages {
+		got = append(got, p.URL.Path)
+		if len(p.Matches) != 1 || p.Matches[0].Rule != "cloud-credential" || p.Matches[0].Line != 2 || strings.Contains(p.Matches[0].Evidence, leakedKey) {
+			t.Errorf("%s: %+v", p.URL.Path, p.Matches)
+		}
+	}
+	if want := []string{"/a-leak", "/c-leak"}; !slices.Equal(got, want) {
+		t.Errorf("pages with a match %q, want %q", got, want)
+	}
+	if f.hits["/a-leak"] != 1 || f.hits["/c-leak"] != 1 {
+		t.Errorf("reading pages changed the requests: %v", f.hits)
 	}
 }
 

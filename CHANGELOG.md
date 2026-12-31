@@ -2,6 +2,33 @@
 
 This project follows [Semantic Versioning](https://semver.org).
 
+## 0.2.0
+
+Endpoint intelligence and history: ORCA now says where to look first and what changed since last time.
+
+New:
+
+- **Endpoints in code.** ORCA reads the scripts, source maps, forms, API descriptions and GraphQL operations that the crawlers open, and lists the endpoints that they name, with method, parameters, file and line. Complete addresses in scope become URLs of the run. See `orca results routes` and the `routes` files.
+- **`--probe`** opens each endpoint that was found but not opened, once and with GET. It leaves out names that suggest a change, such as `logout` or `deleteUser`. Addresses that code only partly shows are tried too, and listed only if they exist. The profile `deep` does this by default.
+- **Scores.** Every endpoint gets a score from 0 to 100 with its reasons. `orca results top` prints the best ones, `priority.txt` and the report have them too. Weights and rules of your own go into the section `scoring` of the configuration.
+- **`orca results diff`** compares two runs: new and changed hosts and endpoints, scripts with other content, and addresses that are new in code.
+- **`orca monitor`** repeats a program's run, once or on a schedule, and sends the changes to Slack, Discord or your own service.
+- **`orca scope import`** reads scope files of HackerOne and Burp Suite. `orca scope history` shows how a scope changed. Exclusions may end in `*`, as in `https://example.com/app*`.
+- **`orca results urls`**, `wordlist` and `openapi` prepare results for other tools. All commands for results have new filters, such as `--status`, `--group`, `--tag`, `--param` and `--min-score`, and use the latest run by default.
+- `orca jobs delete` removes runs from the database.
+- `endpoints` and `routes` are written as CSV too.
+
+Better:
+
+- A single-page app that answers every address with the same page no longer leads GoSpider into a loop that uses up the request budget. In a test with OWASP Juice Shop on a local machine, a crawl went from about 5,000 requests and 62 seconds to 230 requests and 3 seconds, although it opened the API too.
+- The content of pages is read in every run, so `orca results export --report` works for any new run. Pages have titles in the results.
+- A stack trace is one lead per page and no longer one per line.
+- The report starts with the endpoints to look at first, and lists the endpoints named in code.
+
+Before you update: the database moves to schema version 5 when you first use this version. ORCA 0.1 cannot open it afterwards, so keep a copy if you want to go back. Existing scripts keep working; the `.txt` results have two more files, `priority.txt` and `routes.txt`.
+
+Not included yet: distributed workers and an OS-level sandbox. The [roadmap](https://github.com/8GROPHY/orca#roadmap) has the details.
+
 ## 0.1.0
 
 First release: standalone mode.

@@ -15,6 +15,10 @@ const maxRows = 100
 
 const barWidth = 24
 
+const topNotice = "The endpoints with the highest scores. A score adds up what ORCA knows about an endpoint. It says where to start, not what is vulnerable."
+
+const routeNotice = "Scripts, source maps, forms and API descriptions name these endpoints. ORCA read them and did not send these requests. A name in braces, such as {id}, stands for a part that is only known while the code runs."
+
 const internalNotice = "Values that ORCA took out of the URLs, pages and scripts of this run. \"Recorded only\" means that ORCA has not contacted the host."
 
 func bar(n, most int) string {
@@ -111,6 +115,14 @@ func (d document) markdown(out io.Writer) error {
 		p("| %s | %d | %s |\n", answerNames[i][1], n, bar(n, slices.Max(d.answers[:])))
 	}
 
+	p("\n## Look at these first\n\n%s\n", topNotice)
+	if len(d.Top) > 0 {
+		p("\n| Done | Score | Endpoint | Why |\n|---|---:|---|---|\n")
+	}
+	for _, e := range d.Top {
+		p("| [ ] | %d | %s | %s |\n", e.Score, code(e.Endpoint), code(Why(e.Reasons)))
+	}
+
 	p("\n## Leads\n\nPriority says what to look at first, not how severe a problem is. A page that answered only with 404 or 410 gets low priority, unless its address or content holds a credential.\n")
 	for _, r := range d.Rules {
 		if len(r.Leads) == 0 {
@@ -145,7 +157,7 @@ func (d document) markdown(out io.Writer) error {
 		for _, v := range k.Values[:min(len(k.Values), maxRows)] {
 			on := "its own URL"
 			if len(v.On) > 0 {
-				on = fmt.Sprintf("%s line %d", code(v.On[0].URL), v.On[0].Line)
+				on = code(v.On[0].URL) + " " + place(code(v.On[0].File), v.On[0].Line)
 				if v.Pages > 1 {
 					on += " and " + count(v.Pages-1, "more page")
 				}
@@ -172,6 +184,18 @@ func (d document) markdown(out io.Writer) error {
 		if n := g.Endpoints - len(g.examples); n > 0 {
 			p("\n%s\n", moreText(n, "endpoint"))
 		}
+	}
+
+	p("\n## Endpoints named in code\n\n%s\n", routeNotice)
+	rows, rest := d.routeRows()
+	if len(rows) > 0 {
+		p("\n| Method | Address | Parameters | Named in |\n|---|---|---|---|\n")
+	}
+	for _, r := range rows {
+		p("| %s | %s | %s | %s %s |\n", r.Method, code(r.Target), code(strings.Join(r.Params, ", ")), code(r.Page), place(code(r.File), r.Line))
+	}
+	if rest != "" {
+		p("\n%s\n", rest)
 	}
 
 	p("\n## Hosts\n\n| Host | Endpoints | High | Medium | Low |\n|---|---:|---:|---:|---:|\n")

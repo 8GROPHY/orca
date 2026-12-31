@@ -188,8 +188,27 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, raw string) {
 	if resp.ContentLength > p.limit && r.Method != http.MethodHead {
 		resp.Header.Del("Content-Length") // truncated below
 	}
+	header, body, captured := resp.Header, io.LimitReader(resp.Body, p.limit), (*capture)(nil)
+	if p.hooks.Content != nil && r.Method != http.MethodHead {
+		captured = &capture{r: body, limit: captureLimit(r.URL)}
+		body = captured
+		// Also when the tool hangs up early: what it read was read.
+		defer func() { p.hooks.content(captured, r.Method, resp, raw) }()
+	}
+	if captured != nil && p.hooks.Repeated != nil && r.Method == http.MethodGet && resp.StatusCode == http.StatusOK &&
+		strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html") {
+		// The decision needs the whole page.
+		_, _ = io.Copy(io.Discard, io.LimitReader(captured, int64(captured.limit))) // an error comes again below
+		if c, ok := captured.content(r.Method, resp, raw); ok && !c.Truncated && p.hooks.Repeated(c) {
+			header, body = header.Clone(), http.NoBody
+			header.Del("Content-Length")
+			header.Del("Content-Encoding")
+		} else {
+			body = io.MultiReader(bytes.NewReader(captured.buf.Bytes()), captured)
+		}
+	}
 	h := w.Header()
-	for k, vs := range resp.Header {
+	for k, vs := range header {
 		h[k] = vs
 	}
 	if _, ok := h["Date"]; !ok {
@@ -199,40 +218,47 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, raw string) {
 		h["Content-Type"] = nil // no sniffing: report what the target sent
 	}
 	w.WriteHeader(resp.StatusCode)
-	body := io.LimitReader(resp.Body, p.limit)
-	if p.hooks.Content != nil && r.Method != http.MethodHead {
-		c := &capture{r: body}
-		body = c
-		// Also when the tool hangs up early: what it read was read.
-		defer func() { p.content(c, r, resp, raw) }()
-	}
 	if _, err := io.Copy(w, body); err != nil {
 		panic(http.ErrAbortHandler)
 	}
 }
 
-func (p *Proxy) content(c *capture, r *http.Request, resp *http.Response, raw string) {
-	u, err := urlx.Parse(raw)
-	if err != nil {
-		return // the gate parsed the same text before
+func (h Hooks) content(c *capture, method string, resp *http.Response, raw string) {
+	if out, ok := c.content(method, resp, raw); ok {
+		h.Content(out)
 	}
-	p.hooks.Content(Content{URL: u, Method: r.Method, Status: resp.StatusCode, Type: resp.Header.Get("Content-Type"),
-		Encoding: resp.Header.Get("Content-Encoding"), Body: c.buf.Bytes(), Truncated: !c.complete || c.dropped})
 }
 
-// maxCapture bounds the memory used to keep a copy of one response.
-const maxCapture = 4 << 20
+func (c *capture) content(method string, resp *http.Response, raw string) (Content, bool) {
+	u, err := urlx.Parse(raw) // the gate parsed the same text before
+	return Content{URL: u, Method: method, Status: resp.StatusCode, Header: resp.Header, Body: c.buf.Bytes(), Truncated: !c.complete || c.dropped}, err == nil
+}
 
-// capture keeps a copy of the first maxCapture bytes that are read.
+// Bounds of the memory used to keep a copy of one response. Source maps hold
+// all sources of an app in one file.
+const (
+	maxCapture    = 4 << 20
+	maxCaptureMap = 16 << 20
+)
+
+func captureLimit(u *url.URL) int {
+	if strings.HasSuffix(strings.ToLower(u.Path), ".map") {
+		return maxCaptureMap
+	}
+	return maxCapture
+}
+
+// capture keeps a copy of the first bytes that are read.
 type capture struct {
 	r                 io.Reader
+	limit             int
 	buf               bytes.Buffer
 	complete, dropped bool
 }
 
 func (c *capture) Read(b []byte) (int, error) {
 	n, err := c.r.Read(b)
-	keep := min(n, maxCapture-c.buf.Len())
+	keep := min(n, c.limit-c.buf.Len())
 	c.buf.Write(b[:keep])
 	c.dropped = c.dropped || keep < n
 	c.complete = errors.Is(err, io.EOF)

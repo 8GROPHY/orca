@@ -29,9 +29,15 @@ jobs:
           git tag -- "$TAG"
         env:
           TAG: ${{ inputs.tag }}
+      - name: Take the section of this version from CHANGELOG.md
+        run: |
+          awk -v heading="## ${TAG#v}" '$0 == heading {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q . "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md has no section ${TAG#v}"; exit 1; }
+        env:
+          TAG: ${{ inputs.tag }}
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
-          args: release --clean --release-notes=CHANGELOG.md
+          args: release --clean --release-notes=${{ runner.temp }}/notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

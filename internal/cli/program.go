@@ -104,7 +104,8 @@ Rule forms:
   example.com                 this host only, any port
   example.com:8443            this host and port
   *.example.com               all subdomains, but not example.com itself
-  https://example.com/app     this scheme, host, port and path prefix
+  https://example.com/app     this scheme, host and port, /app and what is below
+  https://example.com/app*    exclusions only: every path that starts with /app
   192.0.2.0/24                addresses; also permits private destinations
 
 A --file has one rule per line. Lines starting with ! are exclusions.`,
@@ -150,7 +151,7 @@ A --file has one rule per line. Lines starting with ! are exclusions.`,
 			return edit(cmd.Context(), func(cur []model.ScopeRule) ([]model.ScopeRule, error) {
 				for _, arg := range args {
 					n := len(cur)
-					r, err := scope.ParseRule(arg, false)
+					r, err := scope.ParseRule(arg, true) // exclusions have more forms
 					if err != nil {
 						return nil, err
 					}
@@ -181,11 +182,7 @@ A --file has one rule per line. Lines starting with ! are exclusions.`,
 				}
 				return a.table("ACTION\tRULE", func(w io.Writer) {
 					for _, r := range rev.Rules {
-						action := "include"
-						if r.Exclude {
-							action = "exclude"
-						}
-						fmt.Fprintf(w, "%s\t%s\n", action, r.Pattern)
+						fmt.Fprintf(w, "%s\t%s\n", action(r), r.Pattern)
 					}
 				})
 			})
@@ -235,7 +232,7 @@ A --file has one rule per line. Lines starting with ! are exclusions.`,
 		},
 	}
 
-	g := group("scope", "Manage a program's authorized scope", add, remove, list, check)
+	g := group("scope", "Manage a program's authorized scope", add, a.importCmd(&program), remove, list, a.historyCmd(&program), check)
 	for _, c := range g.Commands() {
 		c.Flags().StringVar(&program, "program", "", "program name (required)")
 		if err := c.MarkFlagRequired("program"); err != nil {

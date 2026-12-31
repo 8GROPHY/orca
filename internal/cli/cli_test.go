@@ -26,12 +26,13 @@ func setup(t *testing.T) []string {
 	t.Setenv("ORCA_CONFIG", "")
 	dir := t.TempDir()
 	// A passive tool that needs no network. It fails while a file named "fail"
-	// is beside it.
+	// is beside it and finds one more URL while there is one named "more".
 	tool, script := filepath.Join(dir, "urlfinder"), `#!/bin/sh
 case "$1" in
 -version) echo "Current Version: v0.0.3";;
 -h) printf ' -list\n -jsonl\n -collect-sources\n -proxy\n -no-color\n -disable-update-check\n -max-time\n -timeout\n -field-scope\n';;
 *) [ -e "$(dirname "$0")/fail" ] && exit 1
+[ -e "$(dirname "$0")/more" ] && echo '{"url":"https://example.com/backup.sql?token=c2VjcmV0c2VjcmV0","sources":["waybackarchive"]}'
 echo '{"url":"https://example.com/a?id=1","sources":["waybackarchive"]}'; echo '{"url":"https://out.test/","sources":["x"]}';;
 esac
 `
@@ -43,6 +44,7 @@ for %%f in (list jsonl collect-sources proxy no-color disable-update-check max-t
 exit /b 0
 )
 if exist "%~dp0fail" exit /b 1
+if exist "%~dp0more" echo {"url":"https://example.com/backup.sql?token=c2VjcmV0c2VjcmV0","sources":["waybackarchive"]}
 echo {"url":"https://example.com/a?id=1","sources":["waybackarchive"]}
 echo {"url":"https://out.test/","sources":["x"]}
 `
@@ -103,8 +105,25 @@ func TestStandaloneWorkflow(t *testing.T) {
 	if got := extensions(t, filepath.Join(exports, "example.com", rep.Run)); got != ".csv .txt" {
 		t.Errorf("export wrote %s", got)
 	}
-	if out, _ := run(0, "results", "tree", "--run", rep.Run); !strings.Contains(out, "└── a ?id") {
-		t.Errorf("tree:\n%s", out)
+	for args, want := range map[string]string{
+		"tree --run " + rep.Run: "└── a ?id",
+		"urls":                  "https://example.com/a?id=1\n",
+		"urls --program example.com --tool urlfinder": "https://example.com/a?id=1\n",
+		"urls --endpoints --min-score 13":             "https://example.com/a\n",
+		"top --limit 1":                               "+5 takes parameters: id",
+		"wordlist --kind params":                      "id\n",
+		"openapi":                                     `"/a": {`,
+		"--json top":                                  `"reasons": [`,
+		"--json urls --param id":                      `"registered_domain":"example.com"`,
+	} {
+		if out, _ := run(0, append([]string{"results"}, strings.Fields(args)...)...); !strings.Contains(out, want) {
+			t.Errorf("results %s:\n%s", args, out)
+		}
+	}
+	for _, args := range []string{"urls --tool orca", "urls --status 200", "wordlist --param nope", "routes"} {
+		if out, _ := run(0, append([]string{"results"}, strings.Fields(args)...)...); strings.Contains(out, "example.com") {
+			t.Errorf("results %s:\n%s", args, out)
+		}
 	}
 }
 
@@ -404,7 +423,26 @@ func TestUsageErrors(t *testing.T) {
 		{exitUsage, "jobs resume a b"},
 		{exitUsage, "program create"},
 		{exitUsage, "scope list"},
-		{exitUsage, "results tree"},
+		{exitUsage, "results tree --run x --program y"},
+		{exitUsage, "results urls --status 2x"},
+		{exitUsage, "results urls --group nope"},
+		{exitUsage, "results urls --match ("},
+		{exitUsage, "results routes --match ("},
+		{exitUsage, "results urls --tool nmap"},
+		{exitUsage, "results top --limit 0"},
+		{exitUsage, "results diff --list bogus"},
+		{exitUsage, "results diff --limit -1"},
+		{exitFailure, "results diff"},
+		{exitUsage, "monitor --once"},
+		{exitUsage, "monitor --program acme"},
+		{exitUsage, "monitor --program acme --once --every 24h"},
+		{exitUsage, "monitor --program acme --every 5s"},
+		{exitUsage, "monitor --program acme --once --keep 1"},
+		{exitUsage, "monitor --test-notification"},
+		{exitFailure, "monitor --program nope --once"},
+		{exitFailure, "jobs delete nope"},
+		{exitUsage, "results wordlist --kind bogus"},
+		{exitFailure, "results tree"},
 		{exitUsage, "version x"},
 		{exitUsage, "program create ../x"},
 		{exitUsage, "--log-level loud version"},
@@ -415,6 +453,7 @@ func TestUsageErrors(t *testing.T) {
 		{exitUsage, "scope add --program acme --include *.co.uk"},
 		{exitUsage, "recon --tools urlfinder --target co.uk --include-subdomains"},
 		{exitFailure, "audit --run nope"},
+		{exitFailure, "results urls --program nope"},
 		{exitUsage, "recon --tools urlfinder --target example.com --program acme --include-subdomains"},
 		{0, "version"},
 		{0, "--version"},

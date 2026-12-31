@@ -1,22 +1,17 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/8GROPHY/orca/internal/adapter"
-	"github.com/8GROPHY/orca/internal/engine"
-	"github.com/8GROPHY/orca/internal/export"
 	"github.com/8GROPHY/orca/internal/model"
-	"github.com/8GROPHY/orca/internal/report"
 	"github.com/8GROPHY/orca/internal/store"
-	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 func (a *app) jobsCmd() *cobra.Command {
@@ -146,7 +141,7 @@ Only --include-secrets is not remembered.`,
 				}
 				var tools []string
 				for _, t := range tasks {
-					if !slices.Contains(tools, t.Tool) {
+					if t.Tool != adapter.Builtin && !slices.Contains(tools, t.Tool) {
 						tools = append(tools, t.Tool)
 					}
 				}
@@ -169,176 +164,53 @@ Only --include-secrets is not remembered.`,
 					}
 				}
 				e := a.engine(s, runner)
-				e.ReadContent = len(opts.Report) > 0
 				return a.runJob(ctx, s, e, j, opts, of.noExport)
 			})
 		},
 	}
 	of.register(resume, true)
 	of.registerNoExport(resume)
-	return group("jobs", "Inspect and control runs", list, status, cancel, resume)
+	return group("jobs", "Inspect and control runs", list, status, cancel, resume, a.deleteCmd())
 }
 
-func (a *app) resultsCmd() *cobra.Command {
-	var run string
-	var filter store.Filter
-	filters := func(c *cobra.Command) {
-		f := c.Flags()
-		f.StringVar(&run, "run", "", "run ID (required)")
-		f.StringVar(&filter.Domain, "domain", "", "only this registered domain")
-		f.StringVar(&filter.Host, "host", "", "only this hostname")
-		f.StringVar(&filter.Tool, "tool", "", "only URLs found by this tool")
-		f.BoolVar(&filter.JavaScript, "javascript", false, "only JavaScript resources")
-		f.BoolVar(&filter.Params, "parameterized", false, "only URLs with query parameters")
-		if err := c.MarkFlagRequired("run"); err != nil {
-			panic(err) // programming error: the flag was defined above
-		}
-	}
-	normalize := func() error {
-		for _, p := range []*string{&filter.Domain, &filter.Host} {
-			if *p != "" {
-				h, err := urlx.NormalizeHost(*p)
-				if err != nil {
-					return &exitError{exitUsage, err}
-				}
-				*p = h
-			}
-		}
-		if filter.Tool != "" && filter.Tool != engine.InputSource {
-			if _, err := adapter.Get(filter.Tool); err != nil {
-				return &exitError{exitUsage, err}
-			}
-		}
-		return nil
-	}
+func (a *app) deleteCmd() *cobra.Command {
+	return &cobra.Command{
+		Use: "delete RUN_ID...", Short: "Delete runs from the database", Args: cobra.MinimumNArgs(1),
+		Long: `Delete runs from the database. This cannot be undone.
 
-	var of outputFlags
-	var force bool
-	exp := &cobra.Command{
-		Use: "export", Short: "Write a run's results from storage", Args: outputArgs,
-		Example: `  orca results export --run RUN_ID --format json --output-dir ./exports
-  orca results export --run RUN_ID --format txt,csv --parameterized --output-dir ./parameters
-  orca results export --run RUN_ID --report --output-dir ./report`,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts, err := of.options(a.cfg)
-			if err != nil {
-				return err
-			}
-			if err := normalize(); err != nil {
-				return err
-			}
-			opts.Filter, opts.Force = filter, force
-			return a.withStore(cmd.Context(), func(s store.Store) error {
-				j, err := s.Job(cmd.Context(), run)
-				if err != nil {
-					return err
+Exported files stay. ORCA also keeps the list of all URLs that the program ever
+had, so a later run still knows what is new.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			return a.withStore(ctx, func(s store.Store) error {
+				var jobs []model.Job
+				for _, id := range args { // all of them must exist before the first one goes
+					j, err := s.Job(ctx, id)
+					if err != nil {
+						return err
+					}
+					jobs = append(jobs, j)
 				}
-				dir, totals, err := export.WriteReport(cmd.Context(), s, j, opts)
-				if err != nil {
-					return err
-				}
-				files, leads := export.ReportFiles(dir, opts.Report), &totals.Leads
-				if len(files) == 0 {
-					leads = nil
+				deleted := []string{}
+				for _, j := range jobs {
+					if err := a.deleteJob(ctx, s, j); err != nil {
+						return err
+					}
+					deleted = append(deleted, j.ID)
 				}
 				if a.json {
-					return a.printJSON(struct {
-						Run    string         `json:"run"`
-						Output string         `json:"output"`
-						Report []string       `json:"report,omitempty"`
-						Leads  *report.Counts `json:"leads,omitempty"`
-						Detail int            `json:"internal_details,omitempty"`
-					}{j.ID, dir, files, leads, totals.Internal})
+					return a.printJSON(map[string]any{"deleted": deleted})
 				}
-				printLeads(a.err, files, leads, totals.Internal) // standard output stays the directory alone
-				_, err = fmt.Fprintln(a.out, dir)
-				return err
+				fmt.Fprintf(a.out, "Deleted %s. Exported files are still there.\n", strings.Join(deleted, ", "))
+				return nil
 			})
 		},
 	}
-	filters(exp)
-	of.register(exp, false)
-	exp.Flags().BoolVar(&force, "force", false, "replace an earlier export of the same run")
-
-	tree := &cobra.Command{
-		Use: "tree", Short: "Print a run's URL path tree", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := normalize(); err != nil {
-				return err
-			}
-			return a.withStore(cmd.Context(), func(s store.Store) error {
-				j, err := s.Job(cmd.Context(), run)
-				if err != nil {
-					return err
-				}
-				return export.Tree(cmd.Context(), s, j, filter, a.json, a.out)
-			})
-		},
-	}
-	filters(tree)
-	return group("results", "Export and inspect results", exp, tree)
 }
 
-func (a *app) doctorCmd() *cobra.Command {
-	type check struct {
-		Name   string `json:"name"`
-		OK     bool   `json:"ok"`
-		Detail string `json:"detail"`
+func (a *app) deleteJob(ctx context.Context, s store.Store, j model.Job) error {
+	if err := s.DeleteJob(ctx, j.Seq); err != nil {
+		return fmt.Errorf("run %s: %w", j.ID, err)
 	}
-	return &cobra.Command{
-		Use: "doctor", Short: "Check tools, storage and configuration", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			var checks []check
-			failed := false
-			add := func(name string, err error, detail string) {
-				if err != nil {
-					detail, failed = err.Error(), true
-				}
-				checks = append(checks, check{name, err == nil, detail})
-			}
-			path := a.configPath
-			if path == "" {
-				path = os.Getenv("ORCA_CONFIG")
-			}
-			if path == "" {
-				path = "built-in defaults"
-			}
-			add("configuration", nil, path)
-			add("database", a.withStore(cmd.Context(), func(s store.Store) error { _, err := s.Programs(cmd.Context()); return err }), a.dbPath())
-			for _, name := range adapter.Names() {
-				ad, err := adapter.Get(name)
-				if err != nil {
-					return err
-				}
-				info, err := adapter.Detect(cmd.Context(), ad, a.cfg.Tools[name].Path)
-				add(name, err, fmt.Sprintf("%s at %s (%s)", info.Version, info.Path, info.Mode))
-			}
-			chrome := "not found; only needed for --headless"
-			for _, n := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"} {
-				if p, err := exec.LookPath(n); err == nil {
-					chrome = p
-					break
-				}
-			}
-			add("chrome (optional)", nil, chrome)
-			var err error
-			if a.json {
-				err = a.printJSON(checks)
-			} else {
-				err = a.table("CHECK\tRESULT\tDETAIL", func(w io.Writer) {
-					for _, c := range checks {
-						r := "ok"
-						if !c.OK {
-							r = "PROBLEM"
-						}
-						fmt.Fprintf(w, "%s\t%s\t%s\n", c.Name, r, c.Detail)
-					}
-				})
-			}
-			if err == nil && failed {
-				return &exitError{code: exitFailure}
-			}
-			return err
-		},
-	}
+	return s.Audit(ctx, "", "job_deleted", "run="+j.ID+" program="+j.Program)
 }

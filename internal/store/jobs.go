@@ -59,8 +59,8 @@ func addTasks(ctx context.Context, tx *sql.Tx, jobSeq int64, targets []model.Tar
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO tasks(job, tool, seed, state, urls) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`,
-			jobSeq, t.Tool, t.Seed, string(model.TaskQueued), string(urls)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tasks(job, tool, seed, state, urls, purpose) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+			jobSeq, t.Tool, t.Seed, string(model.TaskQueued), string(urls), t.Purpose); err != nil {
 			return err
 		}
 	}
@@ -106,12 +106,12 @@ func (s *SQLite) Targets(ctx context.Context, jobSeq int64) ([]model.Target, err
 		}, jobSeq)
 }
 
-const taskCols = "id, job, tool, seed, state, attempts, started_at, finished_at, stats, error, urls"
+const taskCols = "id, job, tool, seed, state, attempts, started_at, finished_at, stats, error, urls, purpose"
 
 func scanTask(sc interface{ Scan(...any) error }) (t model.Task, err error) {
 	var started, finished sql.NullInt64
 	var stats, urls string
-	if err = sc.Scan(&t.ID, &t.JobSeq, &t.Tool, &t.Seed, &t.State, &t.Attempts, &started, &finished, &stats, &t.Error, &urls); err != nil {
+	if err = sc.Scan(&t.ID, &t.JobSeq, &t.Tool, &t.Seed, &t.State, &t.Attempts, &started, &finished, &stats, &t.Error, &urls, &t.Purpose); err != nil {
 		return t, err
 	}
 	t.StartedAt, t.FinishedAt = nullTime(started), nullTime(finished)
@@ -188,6 +188,26 @@ func (s *SQLite) CancelJob(ctx context.Context, jobSeq int64) (model.JobState, e
 		return cancelTasks(ctx, tx, jobSeq)
 	})
 	return state, err
+}
+
+// DeleteJob implements Store.
+func (s *SQLite) DeleteJob(ctx context.Context, jobSeq int64) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var lease sql.NullInt64
+		if err := tx.QueryRowContext(ctx, "SELECT lease_until FROM jobs WHERE seq=?", jobSeq).Scan(&lease); err != nil {
+			return mapErr(err, "job")
+		}
+		if lease.Valid && lease.Int64 >= ms(time.Now()) {
+			return ErrBusy
+		}
+		for _, table := range []string{"content_matches", "routes", "observations", "discoveries", "out_of_scope", "tasks", "targets"} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE job=?", jobSeq); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, "DELETE FROM jobs WHERE seq=?", jobSeq)
+		return err
+	})
 }
 
 // CancelTasks implements Store.
@@ -276,11 +296,12 @@ func (s *SQLite) CountExpanded(ctx context.Context, jobSeq int64) (n int, err er
 // Stats implements Store.
 func (s *SQLite) Stats(ctx context.Context, jobSeq int64) (model.JobStats, error) {
 	st := model.JobStats{URLsByTool: map[string]int64{}, Blocked: map[string]int{}, TasksByState: map[string]int64{}}
-	err := s.r.QueryRowContext(ctx, `WITH x AS (SELECT url_id, count(*) events, count(DISTINCT CASE WHEN tool<>'input' THEN tool END) tools FROM discoveries WHERE job=?1 GROUP BY url_id)
+	err := s.r.QueryRowContext(ctx, `WITH x AS (SELECT url_id, count(*) events, count(DISTINCT CASE WHEN tool NOT IN ('input','orca') THEN tool END) tools FROM discoveries WHERE job=?1 GROUP BY url_id)
 		SELECT coalesce(sum(events),0), count(*), count(DISTINCT u.endpoint),
-		count(DISTINCT u.host), coalesce(sum(tools>1),0), (SELECT count(DISTINCT url) FROM out_of_scope WHERE job=?1)
+		count(DISTINCT u.host), coalesce(sum(tools>1),0), (SELECT count(DISTINCT url) FROM out_of_scope WHERE job=?1),
+		(SELECT count(*) FROM (SELECT DISTINCT method, target FROM routes WHERE job=?1))
 		FROM x JOIN urls u ON u.id=x.url_id`, jobSeq).
-		Scan(&st.Discoveries, &st.UniqueURLs, &st.Endpoints, &st.Hosts, &st.MultiTool, &st.OutOfScope)
+		Scan(&st.Discoveries, &st.UniqueURLs, &st.Endpoints, &st.Hosts, &st.MultiTool, &st.OutOfScope, &st.Routes)
 	if err != nil {
 		return st, err
 	}

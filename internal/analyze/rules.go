@@ -79,7 +79,8 @@ type Rule struct {
 	// verify drops matches that are clearly not real.
 	verify func(found) bool
 
-	re *regexp.Regexp
+	re    *regexp.Regexp
+	needs []string // see possible; only for patterns about URLs
 }
 
 // found is a match in content with its surroundings.
@@ -132,6 +133,8 @@ func compile(rules []Rule) []*Rule {
 				}
 				// grep reads line by line, so no match may go on in the next one.
 				pattern = strings.NewReplacer("[^]", `[^\n\]`, "[^", `[^\n`).Replace(pattern)
+			} else {
+				r.needs = needs(pattern)
 			}
 			r.re = regexp.MustCompile(flags + pattern)
 		}
