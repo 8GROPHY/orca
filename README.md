@@ -96,7 +96,7 @@ ORCA discovers and organizes. It does not exploit anything, and it does not clai
 
 ### 1. ORCA
 
-Download the archive for your system from the [releases page](../../releases) and check it against `checksums.txt`. If your version isn't there, [build from source](#build-from-source).
+Download the archive for your system from the [releases page](../../releases) and check it against `checksums.txt`. No release for your system yet? [Build from source](#build-from-source).
 
 | System | File |
 |---|---|

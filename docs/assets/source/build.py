@@ -207,6 +207,7 @@ def workflow_tall():
 # ------------------------------------------------------------ terminal
 
 SIZE, ROW, LEFT = 20, 25, 30
+TYPE = .025  # seconds per typed character
 TREE = {"│": "M5.2-19h1.600V6h-1.600Z", "─": "M0-7.300H12V-5.700H0Z", "├": "M5.2-19h1.600V-7.300H12V-5.700H6.800V6H5.200Z",
         "└": "M5.2-19h1.600V-7.300H12V-5.700H5.200Z"}  # drawn to touch the next row
 
@@ -232,11 +233,15 @@ def terminal(pages, w=824):
         return row(s, "mono", LEFT, y, BONE if s.startswith("Run ") else "#93a5ad")
 
     # First pass: when each line appears. Second pass: draw, now that the length is known.
-    t, times = .6, []
-    for page in pages:
-        for s in page:
+    # The first command and its output are there from the start, so the window never opens empty.
+    t, times = 0, []
+    for n, page in enumerate(pages):
+        for i, s in enumerate(page):
             times.append(t)
-            t += len(s) * .035 + .5 if s.startswith("$") else .16 if s else 0
+            if n or "" in page[:i]:
+                t += len(s) * TYPE + .4 if s.startswith("$") else .13 if s else 0
+            elif not s:
+                t = 1
         t += 5.5
         times.append(t)
     total, times, body = t, iter(times), ""
@@ -250,10 +255,12 @@ def terminal(pages, w=824):
         for i, s in enumerate(page):
             y, start = 58 + ROW * (i + 1) - 6, next(times)
             show = lambda m: anim("visibility", ["hidden", "visible"], total, at(m))
-            if s.startswith("$"):
+            if s and not start:
+                lines += row("$", "monob", LEFT, y, RED) + row(s[2:], "monob", LEFT + 2 * adv, y, BONE) if s.startswith("$") else style(s)
+            elif s.startswith("$"):
                 cmd, x = s[2:], LEFT + 2 * adv
                 widths = [num(adv * k) for k in range(len(cmd))] + [num(adv * len(cmd) + 4)]
-                grow = anim("width", [0, *widths], total, at(*(start + .035 * k for k in range(len(cmd) + 1))))
+                grow = anim("width", [0, *widths], total, at(*(start + TYPE * k for k in range(len(cmd) + 1))))
                 clips.append(f'<clipPath id="q{n}{i}"><rect x="{num(x)}" y="{y - 20}" width="{widths[-1]}" height="28">{grow}</rect></clipPath>')
                 lines += f'<g>{show(max(start - .4, .01))}{row("$", "monob", LEFT, y, RED)}</g><g clip-path="url(#q{n}{i})">{row(cmd, "monob", x, y, BONE)}</g>'
             elif s:
