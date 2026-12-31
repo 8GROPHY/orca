@@ -144,13 +144,7 @@ func TestReportOnlyOnRequest(t *testing.T) {
 					t.Errorf("%s %q: %s changed", layout, formats, f)
 				}
 			}
-			if _, got := EarlierFormats(filepath.Dir(filepath.Dir(dir)), j); !slices.Equal(got, formats) {
-				t.Errorf("a resumed run would write %q, want %q", got, formats)
-			}
 		}
-	}
-	if _, got := EarlierFormats(filepath.Dir(filepath.Dir(write(t, s, j, Options{Formats: []string{"txt"}}))), j); len(got) != 0 {
-		t.Errorf("a resumed run would add a report: %q", got)
 	}
 }
 
@@ -394,6 +388,11 @@ func TestReportEscapesHostileText(t *testing.T) {
 	if err != nil || len(rows) != 6 {
 		t.Fatalf("%d rows, %v", len(rows), err)
 	}
+	urls, err := csv.NewReader(strings.NewReader(read(t, write(t, s, j, Options{Formats: []string{"csv"}}), "urls.csv"))).ReadAll()
+	if err != nil || len(urls) != 5 {
+		t.Fatalf("%d URLs, %v", len(urls), err)
+	}
+	rows = append(rows, urls...)
 	for _, row := range rows {
 		for _, c := range row {
 			if c != "" && strings.ContainsRune("=+-@", rune(c[0])) {

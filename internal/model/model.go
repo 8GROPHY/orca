@@ -71,11 +71,22 @@ type Job struct {
 	State         JobState  `json:"state"`
 	Profile       string    `json:"profile"`
 	Settings      []byte    `json:"-"` // JSON snapshot of the effective profile
+	Output        JobOutput `json:"output,omitzero"`
 	CreatedAt     time.Time `json:"created_at"`
 	StartedAt     time.Time `json:"started_at,omitzero"`
 	FinishedAt    time.Time `json:"finished_at,omitzero"`
 	LeaseUntil    time.Time `json:"-"`
 	Error         string    `json:"error,omitempty"`
+}
+
+// JobOutput says where a run writes its results and what they look like, so
+// that resuming the run continues them.
+type JobOutput struct {
+	Dir      string   `json:"dir,omitempty"` // absolute
+	Layout   string   `json:"layout,omitempty"`
+	Formats  []string `json:"formats,omitempty"`
+	Report   []string `json:"report,omitempty"`
+	NoExport bool     `json:"no_export,omitempty"` // results are only stored
 }
 
 // Target is one input after validation.
@@ -111,7 +122,8 @@ func (t Task) Host() string {
 	return t.Seed
 }
 
-// TaskStats describes one task's latest execution.
+// TaskStats describes one task's latest execution. Requests and Blocked count
+// all of its executions.
 type TaskStats struct {
 	ToolVersion  string         `json:"tool_version,omitempty"`
 	DurationMS   int64          `json:"duration_ms"`
@@ -254,4 +266,13 @@ type JobStats struct {
 	BudgetHit    int64            `json:"tasks_budget_exhausted"`
 	CPUMillis    int64            `json:"tool_cpu_ms"`
 	MaxRSSKBytes int64            `json:"tool_max_rss_kb"`
+}
+
+// AuditEvent is one entry of the audit log. Run is empty for changes that
+// belong to no run.
+type AuditEvent struct {
+	At     time.Time `json:"at"`
+	Run    string    `json:"run,omitempty"`
+	Event  string    `json:"event"`
+	Detail string    `json:"detail,omitempty"`
 }

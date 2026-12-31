@@ -100,6 +100,17 @@ func ParseRule(text string, exclude bool) (Rule, error) {
 	return r, nil
 }
 
+// ParseInclude parses a rule that a user adds to a scope. Unlike ParseRule it
+// refuses a wildcard over a suffix that belongs to everyone, such as *.co.uk:
+// nobody can authorize that, so it is a mistake.
+func ParseInclude(text string) (Rule, error) {
+	r, err := ParseRule(text, false)
+	if err == nil && r.kind == kindWildcard && urlx.IsPublicSuffix(r.host) {
+		return r, fmt.Errorf("scope rule %q: refusing a wildcard over %s, under which anyone can register a domain", r.Pattern, r.host)
+	}
+	return r, err
+}
+
 func cidrRule(r Rule, p netip.Prefix) (Rule, error) {
 	if p.Addr().Is4In6() {
 		return r, errors.New("use the IPv4 form for IPv4-mapped ranges")

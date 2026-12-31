@@ -174,8 +174,17 @@ func TestJobLeaseAndRecoveryAcrossRestart(t *testing.T) {
 	}
 	defer s2.Close()
 	time.Sleep(120 * time.Millisecond)
+	if got, err := s2.Job(ctx, j.ID); err != nil || got.State != model.JobPaused {
+		t.Errorf("a run whose process is gone is shown as %q, %v", got.State, err)
+	}
+	if err := s2.SetOutput(ctx, j.Seq, model.JobOutput{Dir: "/x", Layout: "tree", Formats: []string{"csv"}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s2.AcquireJob(ctx, j.Seq, "two", time.Minute); err != nil {
 		t.Fatal(err)
+	}
+	if got, err := s2.Job(ctx, j.ID); err != nil || got.State != model.JobRunning || got.Output.Layout != "tree" || got.Output.Dir != "/x" {
+		t.Errorf("%+v %v", got, err)
 	}
 	if err := s2.AcquireJob(ctx, j.Seq, "three", time.Minute); !errors.Is(err, ErrBusy) {
 		t.Fatalf("second owner got %v", err)
@@ -219,7 +228,9 @@ func TestVersion1DatabaseIsUpgraded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(schemaV1 + "; INSERT INTO programs(name, created_at) VALUES('old', 1); PRAGMA user_version = 1"); err != nil {
+	if _, err := db.Exec(schemaV1 + `; INSERT INTO programs(name, created_at) VALUES('old', 1);
+		INSERT INTO jobs(id, program_id, scope_revision, state, profile, settings, created_at) VALUES('run-old', 1, 1, 'failed', 'p', '{}', 1);
+		PRAGMA user_version = 1`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -234,6 +245,9 @@ func TestVersion1DatabaseIsUpgraded(t *testing.T) {
 		}
 		if _, err := s.Program(t.Context(), "old"); err != nil {
 			t.Fatalf("existing data: %v", err)
+		}
+		if j, err := s.Job(t.Context(), "run-old"); err != nil || j.State != model.JobFailed || j.Output.Dir != "" {
+			t.Fatalf("existing run: %+v %v", j, err)
 		}
 		s.Close()
 	}

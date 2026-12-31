@@ -96,6 +96,13 @@ func Names() []string { return slices.Sorted(maps.Keys(registry)) }
 // ErrPermanent marks failures that a retry cannot fix.
 var ErrPermanent = errors.New("not retryable")
 
+// Permanent marks err as ErrPermanent without changing its text.
+func Permanent(err error) error { return permanent{err} }
+
+type permanent struct{ error }
+
+func (p permanent) Unwrap() []error { return []error{p.error, ErrPermanent} }
+
 // Info describes an installed tool.
 type Info struct {
 	Name    string   `json:"name"`
@@ -115,7 +122,7 @@ func Detect(ctx context.Context, a Adapter, path string) (Info, error) {
 	}
 	found, err := exec.LookPath(path)
 	if err != nil {
-		return info, fmt.Errorf("%s is not installed or not on PATH; install it or set tools.%s.path: %w", a.Name(), a.Name(), ErrPermanent)
+		return info, Permanent(fmt.Errorf("%s was not found; install it, set tools.%s.path in the configuration, or leave it out with --tools", a.Name(), a.Name()))
 	}
 	info.Path = found
 	query := func(args ...string) (string, error) {
@@ -152,7 +159,7 @@ func Detect(ctx context.Context, a Adapter, path string) (Info, error) {
 		}
 	}
 	if len(info.Missing) > 0 {
-		return info, fmt.Errorf("%s at %s does not support required flags %s: %w", a.Name(), found, strings.Join(info.Missing, ", "), ErrPermanent)
+		return info, Permanent(fmt.Errorf("%s at %s lacks options that ORCA needs (%s); install the version named in the README", a.Name(), found, strings.Join(info.Missing, ", ")))
 	}
 	return info, nil
 }

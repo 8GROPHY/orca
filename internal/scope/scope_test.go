@@ -111,3 +111,15 @@ func TestParseRuleRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestParseIncludeRefusesPublicSuffixes(t *testing.T) {
+	for text, ok := range map[string]bool{"*.co.uk": false, "*.CO.UK:443": false, "*.com.eg": false,
+		"*.example.co.uk": true, "example.co.uk": true, "*.github.io": true, "*.corp.internal": true, "192.0.2.0/24": true} {
+		if _, err := ParseInclude(text); (err == nil) != ok {
+			t.Errorf("ParseInclude(%q): %v", text, err)
+		}
+	}
+	if _, err := ParseRule("*.co.uk", true); err != nil {
+		t.Errorf("exclusion: %v", err)
+	}
+}

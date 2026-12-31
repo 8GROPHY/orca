@@ -53,7 +53,7 @@ func (r ToolRunner) Version(tool string) string { return r[tool].Version }
 func (r ToolRunner) Run(ctx context.Context, tool string, spec adapter.Spec, emit func(adapter.Finding) error) (adapter.Result, error) {
 	a, err := adapter.Get(tool)
 	if err != nil {
-		return adapter.Result{}, errors.Join(err, adapter.ErrPermanent)
+		return adapter.Result{}, adapter.Permanent(err)
 	}
 	return adapter.Run(ctx, a, r[tool].Path, spec, emit)
 }
@@ -100,6 +100,7 @@ type Request struct {
 	Resolve     map[string]string
 	Targets     []model.Target
 	ReadContent bool // see Engine.ReadContent
+	Output      model.JobOutput
 }
 
 // LoadPolicy builds the policy of a scope revision (0 means current).
@@ -208,7 +209,7 @@ func (e *Engine) Create(ctx context.Context, req Request) (model.Job, []model.Ta
 		return job, targets, err
 	}
 	job = model.Job{ProgramID: req.Program.ID, Program: req.Program.Name, ScopeRevision: rev.Revision,
-		State: model.JobPending, Profile: req.ProfileName, Settings: snap, CreatedAt: now.UTC().Truncate(time.Millisecond)}
+		State: model.JobPending, Profile: req.ProfileName, Settings: snap, Output: req.Output, CreatedAt: now.UTC().Truncate(time.Millisecond)}
 	base := "run-" + job.CreatedAt.Format("20060102-150405")
 	for n := 1; ; n++ {
 		job.ID = base

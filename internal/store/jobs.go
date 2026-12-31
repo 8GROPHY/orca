@@ -12,9 +12,13 @@ import (
 
 // CreateJob implements Store.
 func (s *SQLite) CreateJob(ctx context.Context, job *model.Job, targets []model.Target, tasks []model.Task, seeds model.Batch) error {
+	output, err := json.Marshal(job.Output)
+	if err != nil {
+		return err
+	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `INSERT INTO jobs(id, program_id, scope_revision, state, profile, settings, created_at) VALUES(?,?,?,?,?,?,?)`,
-			job.ID, job.ProgramID, job.ScopeRevision, string(job.State), job.Profile, string(job.Settings), ms(job.CreatedAt))
+		res, err := tx.ExecContext(ctx, `INSERT INTO jobs(id, program_id, scope_revision, state, profile, settings, output, created_at) VALUES(?,?,?,?,?,?,?,?)`,
+			job.ID, job.ProgramID, job.ScopeRevision, string(job.State), job.Profile, string(job.Settings), string(output), ms(job.CreatedAt))
 		if err != nil {
 			return mapErr(err, "job "+job.ID)
 		}
@@ -26,6 +30,16 @@ func (s *SQLite) CreateJob(ctx context.Context, job *model.Job, targets []model.
 		}
 		return ingest(ctx, tx, job.Seq, job.ProgramID, seeds)
 	})
+}
+
+// SetOutput implements Store.
+func (s *SQLite) SetOutput(ctx context.Context, jobSeq int64, out model.JobOutput) error {
+	b, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	res, err := s.w.ExecContext(ctx, "UPDATE jobs SET output=? WHERE seq=?", string(b), jobSeq)
+	return requireRow(res, err, ErrNotFound)
 }
 
 // AddTasks implements Store.
@@ -53,18 +67,23 @@ func addTasks(ctx context.Context, tx *sql.Tx, jobSeq int64, targets []model.Tar
 	return nil
 }
 
-const jobQuery = `SELECT j.seq, j.id, j.program_id, p.name, j.scope_revision, j.state, j.profile, j.settings,
+const jobQuery = `SELECT j.seq, j.id, j.program_id, p.name, j.scope_revision, j.state, j.profile, j.settings, j.output,
 	j.created_at, j.started_at, j.finished_at, j.lease_until, j.error FROM jobs j JOIN programs p ON p.id=j.program_id `
 
 func scanJob(sc interface{ Scan(...any) error }) (j model.Job, err error) {
 	var created int64
 	var started, finished, lease sql.NullInt64
-	var settings string
-	err = sc.Scan(&j.Seq, &j.ID, &j.ProgramID, &j.Program, &j.ScopeRevision, &j.State, &j.Profile, &settings,
-		&created, &started, &finished, &lease, &j.Error)
+	var settings, output string
+	if err = sc.Scan(&j.Seq, &j.ID, &j.ProgramID, &j.Program, &j.ScopeRevision, &j.State, &j.Profile, &settings, &output,
+		&created, &started, &finished, &lease, &j.Error); err != nil {
+		return j, err
+	}
 	j.Settings = []byte(settings)
 	j.CreatedAt, j.StartedAt, j.FinishedAt, j.LeaseUntil = msTime(created), nullTime(started), nullTime(finished), nullTime(lease)
-	return j, err
+	if j.State == model.JobRunning && j.LeaseUntil.Before(time.Now()) {
+		j.State = model.JobPaused // its process ended without saying so
+	}
+	return j, json.Unmarshal([]byte(output), &j.Output)
 }
 
 // Job implements Store.

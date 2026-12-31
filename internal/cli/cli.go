@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 
@@ -22,7 +23,8 @@ import (
 )
 
 // Version is set at build time with -ldflags "-X github.com/8GROPHY/orca/internal/cli.Version=…".
-var Version = "0.1.0-dev"
+// Without it, version uses what the Go toolchain recorded.
+var Version string
 
 // Exit codes. Documented in docs/SPEC.md section 11.
 const (
@@ -60,6 +62,8 @@ type app struct {
 
 	cfg config.Config
 	log *slog.Logger
+
+	started bool // the command line was understood and a command began
 }
 
 // Main runs the command line and returns the exit code.
@@ -75,7 +79,7 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	root.SetIn(in)
 	root.SetOut(out)
 	root.SetErr(errOut)
-	err := root.ExecuteContext(ctx)
+	cmd, err := root.ExecuteContextC(ctx)
 	if err == nil {
 		return 0
 	}
@@ -83,9 +87,14 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	var ee *exitError
 	if errors.As(err, &ee) {
 		code = ee.code
+	} else if !a.started {
+		code = exitUsage // such as an unknown command or a missing argument
 	}
-	if msg := err.Error(); msg != "" {
+	if msg := strings.TrimSpace(err.Error()); msg != "" {
 		fmt.Fprintln(errOut, "orca:", msg)
+		if ee == nil && !a.started {
+			fmt.Fprintf(errOut, "Run '%s --help' for usage.\n", cmd.CommandPath())
+		}
 	}
 	return code
 }
@@ -106,8 +115,25 @@ func (a *app) root() *cobra.Command {
 	pf.StringVar(&a.dataDir, "data-dir", "", "database directory")
 	pf.StringVar(&a.logLevel, "log-level", "", "debug, info, warn or error")
 	pf.BoolVar(&a.json, "json", false, "print JSON on the terminal; to write JSON files, use --format json")
-	root.AddCommand(a.programCmd(), a.scopeCmd(), a.reconCmd(), a.jobsCmd(), a.resultsCmd(), a.doctorCmd(), a.versionCmd())
+	root.AddCommand(a.programCmd(), a.scopeCmd(), a.reconCmd(), a.jobsCmd(), a.resultsCmd(), a.auditCmd(), a.doctorCmd(), a.versionCmd())
+	root.Version = versionLine()
+	root.SetVersionTemplate("{{.Version}}\n")
+	a.watch(root)
 	return root
+}
+
+// watch notes when a command starts. Every error before that is about the
+// command line.
+func (a *app) watch(cmd *cobra.Command) {
+	if run := cmd.RunE; run != nil {
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			a.started = true
+			return run(cmd, args)
+		}
+	}
+	for _, c := range cmd.Commands() {
+		a.watch(c)
+	}
 }
 
 func (a *app) load(cmd *cobra.Command) error {
@@ -175,20 +201,37 @@ func group(use, short string, subs ...*cobra.Command) *cobra.Command {
 	return c
 }
 
-func (a *app) versionCmd() *cobra.Command {
-	return &cobra.Command{Use: "version", Short: "Print the ORCA version", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error {
-		commit := ""
-		if bi, ok := debug.ReadBuildInfo(); ok {
-			for _, s := range bi.Settings {
-				if s.Key == "vcs.revision" {
-					commit = s.Value
-				}
+// version returns the version and, if known, the commit of this build.
+func version() (version, commit string) {
+	version = Version
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		if version == "" && bi.Main.Version != "(devel)" {
+			version = strings.TrimPrefix(bi.Main.Version, "v") // go install module@version
+		}
+		for _, s := range bi.Settings {
+			if s.Key == "vcs.revision" {
+				commit = s.Value
 			}
 		}
+	}
+	if version == "" {
+		version = "dev"
+	}
+	return version, commit
+}
+
+func versionLine() string {
+	v, commit := version()
+	return strings.TrimSpace(fmt.Sprintf("orca %s %.12s", v, commit))
+}
+
+func (a *app) versionCmd() *cobra.Command {
+	return &cobra.Command{Use: "version", Short: "Print the ORCA version", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error {
 		if a.json {
-			return a.printJSON(map[string]string{"version": Version, "commit": commit})
+			v, commit := version()
+			return a.printJSON(map[string]string{"version": v, "commit": commit})
 		}
-		_, err := fmt.Fprintf(a.out, "orca %s %.12s\n", Version, commit)
+		_, err := fmt.Fprintln(a.out, versionLine())
 		return err
 	}}
 }

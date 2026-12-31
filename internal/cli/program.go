@@ -112,6 +112,9 @@ A --file has one rule per line. Lines starting with ! are exclusions.`,
 			var added []model.ScopeRule
 			parse := func(text string, ex bool) error {
 				r, err := scope.ParseRule(text, ex)
+				if !ex {
+					r, err = scope.ParseInclude(text)
+				}
 				added = append(added, model.ScopeRule{Pattern: r.Pattern, Exclude: ex})
 				return err
 			}

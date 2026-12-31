@@ -535,3 +535,14 @@ func (s *SQLite) Audit(ctx context.Context, jobID, event, detail string) error {
 	_, err := s.w.ExecContext(ctx, "INSERT INTO audit(at, job, event, detail) VALUES(?,?,?,?)", ms(time.Now()), jobID, event, detail)
 	return err
 }
+
+// AuditEvents implements Store.
+func (s *SQLite) AuditEvents(ctx context.Context, jobID string, limit int) ([]model.AuditEvent, error) {
+	return collect(ctx, s.r, "SELECT at, job, event, detail FROM audit WHERE ?1='' OR job=?1 ORDER BY id DESC LIMIT ?2",
+		func(sc interface{ Scan(...any) error }) (e model.AuditEvent, err error) {
+			var at int64
+			err = sc.Scan(&at, &e.Run, &e.Event, &e.Detail)
+			e.At = time.UnixMilli(at).UTC()
+			return e, err
+		}, jobID, limit)
+}

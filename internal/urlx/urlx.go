@@ -264,6 +264,14 @@ func RegisteredDomain(host string) string {
 	return d
 }
 
+// IsPublicSuffix reports whether host is a domain such as co.uk, under which a
+// registry sells names. Suffixes that companies run for their customers, such
+// as github.io, are not included: they have an owner.
+func IsPublicSuffix(host string) bool {
+	suffix, icann := publicsuffix.PublicSuffix(host)
+	return icann && suffix == host
+}
+
 // IsIP reports whether host is an IP literal.
 func IsIP(host string) bool {
 	_, err := netip.ParseAddr(host)

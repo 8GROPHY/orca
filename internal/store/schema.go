@@ -11,6 +11,8 @@ CREATE TABLE content_matches (
   rule TEXT NOT NULL, evidence TEXT NOT NULL, line INTEGER NOT NULL, count INTEGER NOT NULL,
   PRIMARY KEY (job, url_id, rule, evidence)
 ) STRICT, WITHOUT ROWID;
+`, `
+ALTER TABLE jobs ADD COLUMN output TEXT NOT NULL DEFAULT '{}';
 `}
 
 const schemaV1 = `
