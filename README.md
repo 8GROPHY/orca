@@ -170,13 +170,19 @@ For other versions of a tool, ORCA checks that every option it needs still exist
 
 ## Quick start
 
-Crawl one target. ORCA creates a program whose scope is exactly what you typed:
+Crawl one target:
 
 ```sh
 orca recon --target example.com --include-subdomains --tree
 ```
 
-For real programs, write the scope down first:
+Crawl a list of subdomains, one per line:
+
+```sh
+orca recon --input subdomains.txt --tree
+```
+
+Both create a program whose scope is exactly what you supplied. For real programs, write the scope down first, so that exclusions are respected too:
 
 ```sh
 orca program create acme
@@ -188,7 +194,7 @@ orca scope check --program acme https://api.example.com/v1
 orca recon --program acme --input targets.txt --profile standard --tree
 ```
 
-`--input` takes hosts, URLs or JSON Lines, including ORCA's own `urls.jsonl`. Use `-` for standard input.
+`--input` takes hosts, URLs or JSON Lines, including ORCA's own `urls.jsonl` and `hosts.jsonl`. Use `-` for standard input.
 
 ### Scope rules
 
@@ -201,6 +207,31 @@ orca recon --program acme --input targets.txt --profile standard --tree
 | `192.0.2.0/24` | Addresses in the range; also permits private destinations |
 
 ## Use cases
+
+**Crawl every subdomain you found.** Any tool that prints one name per line can feed ORCA:
+
+```sh
+subfinder -d example.com -silent | orca recon --input - --tree
+```
+
+Only hosts on the list are requested. Other subdomains that turn up are written to `out-of-scope.jsonl`. The program is named after the registered domain, here `example.com`. `hosts.jsonl` says what became of each subdomain:
+
+| Status | Meaning |
+|---|---|
+| `crawled` | At least one crawler finished |
+| `no_answer` | Nothing answered on HTTPS or HTTP; `orca jobs resume RUN_ID` tries again |
+| `no_address` | The name does not resolve, or only to private addresses that your scope does not name |
+| `failed`, `unfinished` | The crawlers failed, or the run was interrupted |
+| `archives_only` | Only web archives were asked, as with `--tools urlfinder` |
+| `skipped` | Out of scope, or no selected tool can process it |
+
+When the list grows later, ORCA skips the new names until you authorize them:
+
+```sh
+orca recon --input subdomains.txt --add-to-scope --tree
+```
+
+For long lists, `--workers 6` crawls more subdomains at the same time. The limits per host and in total still hold.
 
 **Map a bug bounty program.** Import the program's scope from a file, where a leading `!` excludes a rule, and start gently:
 
@@ -253,9 +284,10 @@ Main options of `orca recon`:
 
 | Option | Meaning |
 |---|---|
-| `--program NAME` | Program whose scope applies |
+| `--program NAME` | Program whose scope applies; without it, one is created for exactly your targets |
 | `--target`, `--input` | Targets, given directly or in a file; both can be repeated |
-| `--include-subdomains` | Without `--program`: also authorize all subdomains of the target |
+| `--include-subdomains` | When a program is created: also authorize all subdomains of the targets |
+| `--add-to-scope` | Authorize the targets in a program that already exists; its exclusions still win |
 | `--profile` | `quick`, `standard`, `deep` or your own |
 | `--tools` | Comma-separated list of `katana`, `gospider`, `urlfinder` |
 | `--depth`, `--rate`, `--timeout`, `--workers` | Crawl depth, requests per second per host, time limit per tool run, parallel tool runs |
@@ -274,6 +306,7 @@ Every command has `--help`. Global options are `--config`, `--data-dir`, `--json
 results/<program>/<run>/
 ├── manifest.json          run state and a checksum for every file
 ├── summary.json           statistics
+├── hosts.jsonl            outcome and number of URLs for every target host
 ├── out-of-scope.jsonl     seen but never requested
 ├── _all/                  the whole run
 │   ├── urls.txt           urls.jsonl, endpoints.jsonl

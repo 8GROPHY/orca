@@ -1,11 +1,15 @@
 package proxy
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -213,5 +217,32 @@ func TestBudgetAndRate(t *testing.T) {
 	// Burst of 4, then 4 more at 20 per second.
 	if d := time.Since(start); d < 180*time.Millisecond {
 		t.Errorf("8 requests took %v, rate limit not applied", d)
+	}
+}
+
+func TestProbeTellsMissingHostsFromSilentOnes(t *testing.T) {
+	r, err := scope.ParseRule("in.test", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := NewGate(GateConfig{Policies: []*scope.Policy{scope.NewPolicy([]scope.Rule{r})}, RatePerHost: 1000, RateTotal: 1000, MaxRequestsPerHost: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	for _, c := range []struct {
+		name string
+		ips  []netip.Addr
+		err  error
+		gone bool
+	}{
+		{"unknown name", nil, &net.DNSError{Err: "no such host", Name: "in.test", IsNotFound: true}, true},
+		{"private address", []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil, true},
+		{"resolver trouble", nil, &net.DNSError{Err: "server misbehaving", Name: "in.test", IsTemporary: true}, false},
+	} {
+		g.lookup = func(context.Context, string, string) ([]netip.Addr, error) { return c.ips, c.err }
+		if _, err := g.Probe(t.Context(), "in.test", Hooks{}); err == nil || errors.Is(err, ErrNoAddress) != c.gone {
+			t.Errorf("%s: %v", c.name, err)
+		}
 	}
 }

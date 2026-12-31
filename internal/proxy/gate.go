@@ -38,6 +38,10 @@ type BlockedError struct{ Kind, Detail string }
 
 func (e *BlockedError) Error() string { return "blocked (" + e.Kind + "): " + e.Detail }
 
+// ErrNoAddress means a host cannot be crawled at all: its name does not exist,
+// or its addresses are reserved and the scope does not authorize them.
+var ErrNoAddress = errors.New("no usable address")
+
 // GateConfig configures a Gate.
 type GateConfig struct {
 	Policies           []*scope.Policy // every policy must allow a request
@@ -54,6 +58,7 @@ type Gate struct {
 	total     *rate.Limiter
 	transport *http.Transport
 	ca        *authority
+	lookup    func(ctx context.Context, network, host string) ([]netip.Addr, error)
 
 	mu     sync.Mutex
 	hosts  map[string]*hostState
@@ -72,7 +77,8 @@ func NewGate(cfg GateConfig) (*Gate, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &Gate{cfg: cfg, ca: ca, hosts: map[string]*hostState{}, seed: maphash.MakeSeed(), opened: map[uint64]struct{}{}, total: newLimiter(cfg.RateTotal)}
+	g := &Gate{cfg: cfg, ca: ca, hosts: map[string]*hostState{}, seed: maphash.MakeSeed(), opened: map[uint64]struct{}{}, total: newLimiter(cfg.RateTotal),
+		lookup: net.DefaultResolver.LookupNetIP}
 	g.transport = &http.Transport{
 		Proxy:       nil,
 		DialContext: g.dial,
@@ -136,7 +142,7 @@ func (g *Gate) dial(ctx context.Context, network, addr string) (net.Conn, error)
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		ips = []netip.Addr{ip}
-	} else if ips, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host); err != nil {
+	} else if ips, err = g.lookup(ctx, "ip", host); err != nil {
 		return nil, err
 	}
 	d := net.Dialer{Timeout: 10 * time.Second}
@@ -294,7 +300,8 @@ func redirectTarget(base *url.URL, location string) (urlx.URL, bool) {
 	return to, err == nil
 }
 
-// Probe finds the scheme a host answers on, preferring https.
+// Probe finds the scheme a host answers on, preferring https. It returns
+// ErrNoAddress when trying again cannot help.
 func (g *Gate) Probe(ctx context.Context, host string, hooks Hooks) (string, error) {
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
@@ -316,7 +323,15 @@ func (g *Gate) Probe(ctx context.Context, host string, hooks Hooks) (string, err
 			return raw, err
 		}
 		cancel()
-		errs = append(errs, fmt.Errorf("%s: %w", scheme, err))
+		var dns *net.DNSError
+		var blocked *BlockedError
+		switch {
+		case errors.As(err, &dns) && dns.IsNotFound:
+			return "", fmt.Errorf("%w: the name does not resolve", ErrNoAddress)
+		case errors.As(err, &blocked) && blocked.Kind == BlockAddress:
+			return "", fmt.Errorf("%w: %s", ErrNoAddress, blocked.Detail)
+		}
+		errs = append(errs, err)
 	}
-	return "", errors.Join(errs...)
+	return "", fmt.Errorf("https: %w; http: %w", errs[0], errs[1])
 }

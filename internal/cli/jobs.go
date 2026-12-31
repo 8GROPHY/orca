@@ -55,7 +55,7 @@ func (a *app) jobsCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				st, err := s.Stats(cmd.Context(), j.Seq)
+				rep, err := a.report(cmd.Context(), s, j)
 				if err != nil {
 					return err
 				}
@@ -63,9 +63,9 @@ func (a *app) jobsCmd() *cobra.Command {
 					tasks[i].Seed = seedLabel(tasks[i])
 				}
 				if a.json {
-					return a.printJSON(map[string]any{"job": j, "tasks": tasks, "stats": st})
+					return a.printJSON(map[string]any{"job": j, "tasks": tasks, "host_status": rep.Hosts, "stats": rep.Stats})
 				}
-				a.printReport(runReport{Run: j.ID, State: j.State, Stats: st})
+				a.printReport(rep)
 				fmt.Fprintln(a.out)
 				return a.table("TOOL\tSTATE\tATTEMPTS\tFINDINGS\tREQUESTS\tSEED\tNOTE", func(w io.Writer) {
 					for _, t := range tasks {

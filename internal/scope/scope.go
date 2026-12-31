@@ -109,6 +109,9 @@ func cidrRule(r Rule, p netip.Prefix) (Rule, error) {
 	return r, nil
 }
 
+// ReasonNotIncluded is the reason of a Decision when nothing mentions the host.
+const ReasonNotIncluded = "no include rule matches"
+
 // Decision explains a scope check.
 type Decision struct {
 	Allowed bool   `json:"allowed"`
@@ -138,7 +141,7 @@ func (p *Policy) CheckURL(u urlx.URL) Decision {
 			return Decision{Allowed: true, Rule: r.Pattern, Reason: "included by rule"}
 		}
 	}
-	return Decision{Reason: "no include rule matches"}
+	return Decision{Reason: ReasonNotIncluded}
 }
 
 // CheckHost decides whether a host as a whole is in scope on at least one
@@ -163,7 +166,7 @@ func (p *Policy) CheckHost(host string) Decision {
 	if pathOnly {
 		return Decision{Reason: "only specific paths of this host are in scope; use a full URL"}
 	}
-	return Decision{Reason: "no include rule matches"}
+	return Decision{Reason: ReasonNotIncluded}
 }
 
 // CheckAddr decides whether a connection to addr may be opened. Public

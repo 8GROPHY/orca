@@ -2,6 +2,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ var (
 	ErrNoTargets = errors.New("no target is in scope")
 	ErrFinished  = errors.New("run is already complete")
 	errCancelled = errors.New("cancelled by request")
+	errNoAnswer  = errors.New("the target did not answer")
 )
 
 // Runner executes a tool. Tests replace it with a scripted implementation.
@@ -189,8 +191,10 @@ func (e *Engine) Create(ctx context.Context, req Request) (model.Job, []model.Ta
 	if len(tasks) == 0 {
 		return job, targets, fmt.Errorf("%w for the selected tools: passive tools need a whole host in scope", ErrNoTargets)
 	}
+	// Go through all targets with one tool before the next. Tools running at
+	// the same time then work on different hosts and do not share a host's rate.
 	slices.SortFunc(tasks, func(a, b model.Task) int {
-		return strings.Compare(a.Seed+"\x00"+a.Tool, b.Seed+"\x00"+b.Tool)
+		return cmp.Or(cmp.Compare(slices.Index(req.Profile.Tools, a.Tool), slices.Index(req.Profile.Tools, b.Tool)), strings.Compare(a.Seed, b.Seed))
 	})
 	snap, err := json.Marshal(settings{Profile: req.Profile, Resolve: req.Resolve})
 	if err != nil {

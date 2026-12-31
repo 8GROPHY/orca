@@ -22,7 +22,7 @@ import (
 // error only when the job as a whole cannot continue.
 func (x *execution) runTask(ctx context.Context, t model.Task) error {
 	start := time.Now()
-	s := &sink{x: x, tool: t.Tool, host: seedHost(t), ctx: context.WithoutCancel(ctx), blocked: map[string]int{}}
+	s := &sink{x: x, tool: t.Tool, host: t.Host(), ctx: context.WithoutCancel(ctx), blocked: map[string]int{}}
 	res, err := x.execute(ctx, t, s)
 	if ferr := s.flush(); ferr != nil {
 		return fmt.Errorf("store results of %s: %w", t.Tool, ferr)
@@ -42,10 +42,13 @@ func (x *execution) runTask(ctx context.Context, t model.Task) error {
 	if err == nil {
 		err = s.verdict(t.Tool, res)
 	}
+	t.Stats.NoAnswer = errors.Is(err, errNoAnswer)
 	var notBefore time.Time
 	switch {
 	case err == nil:
 		t.State = model.TaskCompleted
+	case errors.Is(err, proxy.ErrNoAddress):
+		t.State, t.Error = model.TaskSkipped, err.Error()
 	case errors.Is(err, adapter.ErrPermanent) || t.Attempts > x.profile.Retries:
 		t.State, t.Error = model.TaskFailed, err.Error()
 	default:
@@ -111,8 +114,8 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res ada
 		}
 		defer px.Close()
 		if !strings.Contains(spec.Seed, "://") {
-			if spec.Seed, err = x.probe(ctx, spec.Seed, s); err != nil {
-				return res, fmt.Errorf("target did not answer: %w", err)
+			if spec.Seed, err = x.probe(ctx, spec.Seed, t.Attempts, s); err != nil {
+				return res, err
 			}
 		}
 		ca := filepath.Join(dir, "ca.pem")
@@ -141,14 +144,6 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res ada
 	return x.Runner.Run(ctx, t.Tool, spec, s.finding)
 }
 
-// seedHost returns the host a task crawls.
-func seedHost(t model.Task) string {
-	if u, err := urlx.Parse(t.Seed); err == nil {
-		return u.Host
-	}
-	return t.Seed
-}
-
 func (x *execution) checkSeed(seed string) error {
 	if !strings.Contains(seed, "://") {
 		if d := x.checkHost(seed); !d.Allowed {
@@ -166,8 +161,10 @@ func (x *execution) checkSeed(seed string) error {
 	return nil
 }
 
-// probe finds a host's scheme once per job; failures are not cached.
-func (x *execution) probe(ctx context.Context, host string, s *sink) (string, error) {
+// probe finds a host's scheme once per job. A failure counts for every tool
+// that is on the same attempt, so a dead host is tried once per retry and not
+// once per retry and tool.
+func (x *execution) probe(ctx context.Context, host string, attempt int, s *sink) (string, error) {
 	x.probeMu.Lock()
 	p := x.probes[host]
 	if p == nil {
@@ -180,8 +177,20 @@ func (x *execution) probe(ctx context.Context, host string, s *sink) (string, er
 	if p.url != "" {
 		return p.url, nil
 	}
+	if p.rounds >= attempt {
+		return "", p.err
+	}
 	u, err := x.gate.Probe(ctx, host, s.hooks())
-	p.url = u
+	switch {
+	case err == nil:
+		p.url = u
+	case ctx.Err() != nil: // interrupted, which says nothing about the host
+	default:
+		if !errors.Is(err, proxy.ErrNoAddress) {
+			err = fmt.Errorf("%w: %w", errNoAnswer, err)
+		}
+		p.err, p.rounds = err, p.rounds+1
+	}
 	return u, err
 }
 
@@ -305,7 +314,7 @@ func (s *sink) verdict(tool string, res adapter.Result) error {
 		return fmt.Errorf("no archive answered: %s", strings.Join(warnings, ", "))
 	}
 	if s.active() && s.observed == 0 && s.blocked[proxy.BlockBudget] == 0 {
-		return errors.New("no response from the target")
+		return errNoAnswer
 	}
 	return nil
 }
