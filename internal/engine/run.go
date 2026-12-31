@@ -29,6 +29,9 @@ type execution struct {
 	gate     *proxy.Gate
 	policies []*scope.Policy
 	tools    []adapter.Adapter
+	content  bool // read responses for the report
+
+	progressMu sync.Mutex
 
 	probeMu sync.Mutex
 	probes  map[string]*probe
@@ -82,7 +85,7 @@ func (e *Engine) Run(ctx context.Context, job model.Job) (model.JobState, error)
 	var hb sync.WaitGroup
 	hb.Go(func() { e.heartbeat(runCtx, stop, job.Seq, owner, ttl) })
 
-	x := &execution{Engine: e, job: job, profile: profile, gate: gate, policies: policies, tools: tools, probes: map[string]*probe{}}
+	x := &execution{Engine: e, job: job, profile: profile, gate: gate, policies: policies, tools: tools, content: e.ReadContent || set.ReadContent, probes: map[string]*probe{}}
 	loopErr := x.loop(runCtx)
 	cause := context.Cause(runCtx)
 	stop(nil)

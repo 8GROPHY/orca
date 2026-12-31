@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,6 +85,9 @@ func newFixture(t *testing.T, rules ...string) *fixture {
 		f.hits[r.URL.Path]++
 		f.mu.Unlock()
 		io.WriteString(w, "ok")
+		if strings.HasSuffix(r.URL.Path, "-leak") {
+			io.WriteString(w, "\nkey = "+leakedKey+"\n")
+		}
 	}))
 	t.Cleanup(srv.Close)
 	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
@@ -328,6 +332,30 @@ func TestToolsWorkOnDifferentHosts(t *testing.T) {
 	}
 }
 
+// Progress writes lines to the terminal, so two tasks that end together must
+// not call it at the same time.
+func TestProgressIsCalledOneAtATime(t *testing.T) {
+	f := newFixture(t)
+	f.runner.fn = func(_ context.Context, _ string, s adapter.Spec, _ int, emit func(string) error) (adapter.Result, error) {
+		return adapter.Result{}, emit(s.Seed)
+	}
+	var busy sync.Mutex
+	var calls atomic.Int32
+	f.engine.Progress = func(model.Task) {
+		calls.Add(1)
+		if !busy.TryLock() {
+			t.Error("called again before the last call returned")
+			return
+		}
+		time.Sleep(200 * time.Millisecond) // long enough for the other worker to finish a task
+		busy.Unlock()
+	}
+	j := f.mustCreate([]string{"katana", "gospider"}, f.base+"/a", f.base+"/b")
+	if st := f.run(t.Context(), j.ID); st != model.JobCompleted || calls.Load() != 4 {
+		t.Errorf("state %s after %d calls", st, calls.Load())
+	}
+}
+
 func TestInterruptAndResumeSkipsCompletedWork(t *testing.T) {
 	f := newFixture(t)
 	f.engine.Workers = 1
@@ -360,6 +388,64 @@ func TestInterruptAndResumeSkipsCompletedWork(t *testing.T) {
 	job, _ := f.store.Job(t.Context(), j.ID)
 	if _, err := f.engine.Run(t.Context(), job); !errors.Is(err, ErrFinished) {
 		t.Errorf("completed job ran again: %v", err)
+	}
+}
+
+// leakedKey has the format of an AWS key ID. It is made up.
+const leakedKey = "AKIA" + "Q3EGR7XTKB5WZAM2"
+
+// ORCA reads pages for the report only when a report was asked for, at the
+// start or when the run is resumed, and never keeps what it read.
+func TestContentIsReadOnRequest(t *testing.T) {
+	for name, tc := range map[string]struct {
+		request, resume bool
+		want            []string // pages with a match
+	}{
+		"never": {false, false, nil}, "from the start": {true, false, []string{"/a-leak", "/c-leak"}}, "when resumed": {false, true, []string{"/c-leak"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.engine.Workers = 1
+			ctx, interrupt := context.WithCancel(t.Context())
+			defer interrupt()
+			f.runner.fn = func(_ context.Context, _ string, s adapter.Spec, _ int, emit func(string) error) (adapter.Result, error) {
+				if strings.HasSuffix(s.Seed, "/b") {
+					interrupt() // between the two pages with a match
+				}
+				return adapter.Result{}, emit(s.Seed)
+			}
+			p := config.Default().Profiles["standard"]
+			p.Tools, p.ExpandHosts, p.RatePerHost, p.RateTotal = []string{"katana"}, 0, 1000, 10000
+			j, _, err := f.engine.Create(t.Context(), Request{Program: f.prog, ProfileName: "test", Profile: p, ReadContent: tc.request,
+				Resolve: map[string]string{"example.test": "127.0.0.1"}, Targets: []model.Target{target.Parse(f.base + "/a-leak"), target.Parse(f.base + "/b"), target.Parse(f.base + "/c-leak")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st := f.run(ctx, j.ID); st != model.JobPaused {
+				t.Fatalf("state %s", st)
+			}
+			f.engine.ReadContent = tc.resume
+			if st := f.run(t.Context(), j.ID); st != model.JobCompleted {
+				t.Fatalf("state %s", st)
+			}
+			pages, err := f.store.ContentMatches(t.Context(), j.Seq, store.Filter{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, p := range pages {
+				got = append(got, p.URL.Path)
+				if len(p.Matches) != 1 || p.Matches[0].Rule != "cloud-credential" || p.Matches[0].Line != 2 || strings.Contains(p.Matches[0].Evidence, leakedKey) {
+					t.Errorf("%s: %+v", p.URL.Path, p.Matches)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("pages with a match %q, want %q", got, tc.want)
+			}
+			if f.hits["/a-leak"] != 1 || f.hits["/c-leak"] != 1 {
+				t.Errorf("reading pages changed the requests: %v", f.hits)
+			}
+		})
 	}
 }
 

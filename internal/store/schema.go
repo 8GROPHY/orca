@@ -4,6 +4,13 @@ package store
 var migrations = []string{schemaV1, `
 ALTER TABLE discoveries ADD COLUMN cross_host INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tasks ADD COLUMN urls TEXT NOT NULL DEFAULT '[]';
+`, `
+ALTER TABLE observations ADD COLUMN content INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE content_matches (
+  job INTEGER NOT NULL REFERENCES jobs(seq), url_id INTEGER NOT NULL REFERENCES urls(id),
+  rule TEXT NOT NULL, evidence TEXT NOT NULL, line INTEGER NOT NULL, count INTEGER NOT NULL,
+  PRIMARY KEY (job, url_id, rule, evidence)
+) STRICT, WITHOUT ROWID;
 `}
 
 const schemaV1 = `

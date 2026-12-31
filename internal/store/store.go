@@ -81,6 +81,10 @@ type Store interface {
 	// EachURL streams a run's canonical URLs ordered by registered domain,
 	// host, endpoint and normalized URL.
 	EachURL(ctx context.Context, jobSeq int64, f Filter, fn func(model.URLRecord) error) error
+	// ContentMatches lists the pages of a run whose content matched a pattern,
+	// in the order of EachURL. It includes pages that a crawler opened without
+	// reporting them. Only the domain and host of the filter apply.
+	ContentMatches(ctx context.Context, jobSeq int64, f Filter) ([]model.PageMatches, error)
 	EachRejected(ctx context.Context, jobSeq int64, fn func(model.Rejected) error) error
 	Stats(ctx context.Context, jobSeq int64) (model.JobStats, error)
 	// URLsByHost counts a run's unique URLs per host.

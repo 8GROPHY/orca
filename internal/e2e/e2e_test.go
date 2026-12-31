@@ -29,6 +29,9 @@ const (
 	deadLoopback = "127.77.0.2" // nothing listens here
 )
 
+// leakedKey has the format of an AWS key ID. It is made up.
+const leakedKey = "AKIA" + "Q3EGR7XTKB5WZAM2"
+
 type site struct {
 	mu   sync.Mutex
 	hits map[string]int // host+path of every request that arrived
@@ -53,7 +56,7 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "https://out.test/stolen", http.StatusFound)
 	case "example.test/static/app.js":
 		w.Header().Set("Content-Type", "application/javascript")
-		io.WriteString(w, `fetch("/api/v2/profile");var u="https://api.example.test/v1/accounts";`)
+		io.WriteString(w, `fetch("/api/v2/profile");var u="https://api.example.test/v1/accounts";`+"\nvar key=\""+leakedKey+"\",billing=\"http://billing.corp:8080/api\",dev=\"dev-api.example.test\";")
 	case "example.test/robots.txt":
 		io.WriteString(w, "User-agent: *\nDisallow: /from-robots\n")
 	case "api.example.test/":
@@ -136,7 +139,8 @@ func workspace(t *testing.T) (*site, func(stdin string, args ...string) (int, st
 	dir := t.TempDir()
 	conf := filepath.Join(dir, "orca.yaml")
 	var resolve strings.Builder
-	for _, h := range []string{"example.test", "api.example.test", "admin.example.test", "out.test", "cdn.test", "shop.other.test"} {
+	for _, h := range []string{"example.test", "api.example.test", "admin.example.test", "out.test", "cdn.test", "shop.other.test",
+		"billing.corp", "dev-api.example.test"} {
 		fmt.Fprintf(&resolve, "  %s: %s\n", h, loopback)
 	}
 	fmt.Fprintf(&resolve, "  dead.example.test: %s\n  inside.example.test: 10.0.0.1\n", deadLoopback)
@@ -191,6 +195,65 @@ func TestSubdomainList(t *testing.T) {
 	}
 }
 
+// checkReport checks the leads that the real crawlers' traffic must give.
+func checkReport(t *testing.T, dir string) {
+	t.Helper()
+	var r struct {
+		Groups []struct {
+			ID        string
+			Endpoints int
+		}
+		Rules []struct {
+			ID    string
+			Leads []struct{ Priority, Target, Evidence string }
+		}
+		Internal []struct {
+			Values []struct {
+				Value string
+				Known bool `json:"in_results"`
+			}
+		} `json:"internal_details"`
+	}
+	if err := json.Unmarshal([]byte(read(t, dir, "report.json")), &r); err != nil {
+		t.Fatal(err)
+	}
+	leads := map[string]string{}
+	for _, x := range r.Rules {
+		for _, l := range x.Leads {
+			leads[x.ID] += l.Priority + " " + l.Target + " " + l.Evidence + "\n"
+		}
+	}
+	for rule, want := range map[string]string{
+		"cloud-credential": "high https://example.test/static/app.js AWS AKIA…ZAM2\n", // read from the response
+		"secret-in-url":    "high https://example.test/cb?access_token=REDACTED&state=1 access_token\n",
+	} {
+		if leads[rule] != want {
+			t.Errorf("leads of %s: %q, want %q", rule, leads[rule], want)
+		}
+	}
+	details := map[string]bool{}
+	for _, k := range r.Internal {
+		for _, v := range k.Values {
+			details[v.Value] = v.Known
+		}
+	}
+	for _, value := range []string{"http://billing.corp:8080/api", "dev-api.example.test"} {
+		if known, listed := details[value]; !listed || known {
+			t.Errorf("%s: listed %v, in the results %v", value, listed, known)
+		}
+	}
+	for _, g := range r.Groups {
+		if (g.ID == "authentication" || g.ID == "api" || g.ID == "javascript") && g.Endpoints == 0 {
+			t.Errorf("no endpoint in the group %s", g.ID)
+		}
+	}
+	for _, f := range []string{"report.html", "report.md", "report.csv"} {
+		if !strings.Contains(read(t, dir, f), "https://example.test/static/app.js") {
+			t.Errorf("%s misses the lead", f)
+		}
+	}
+}
+
 func TestRealTools(t *testing.T) {
 	s, run := workspace(t)
 	if c, _ := run("", "program", "create", "acme"); c != 0 {
@@ -201,7 +264,7 @@ func TestRealTools(t *testing.T) {
 		t.Fatal("scope add failed")
 	}
 	code, out := run("example.test\nhttps://shop.other.test/\nhttps://out.test/\n", "--json", "recon", "--program", "acme",
-		"--input", "-", "--profile", "e2e", "--tree", "--format", "txt,jsonl")
+		"--input", "-", "--profile", "e2e", "--tree", "--format", "txt,jsonl", "--report-format", "html,md,json,csv")
 	// No archive answers for other.test, which must not pass for a clean result.
 	if code != 3 {
 		t.Fatalf("recon exit code %d, want 3 (partially completed)", code)
@@ -220,6 +283,7 @@ func TestRealTools(t *testing.T) {
 	s.mu.Lock()
 	for h := range s.hits {
 		if strings.HasPrefix(h, "out.test") || strings.HasPrefix(h, "cdn.test") || strings.HasPrefix(h, "admin.example.test") ||
+			strings.HasPrefix(h, "billing.corp") || strings.HasPrefix(h, "dev-api.example.test") ||
 			strings.HasPrefix(h, "example.test/private") {
 			t.Errorf("out-of-scope request reached the site: %s", h)
 		}
@@ -259,6 +323,8 @@ func TestRealTools(t *testing.T) {
 	if n != 1 {
 		t.Errorf("login appears %d times", n)
 	}
+	checkReport(t, rep.Output)
+
 	// The same run as .json files only.
 	code, out = run("", "results", "export", "--run", rep.Run, "--format", "json", "--output-dir", t.TempDir())
 	if code != 0 {
@@ -280,8 +346,12 @@ func TestRealTools(t *testing.T) {
 	}
 	t.Logf("urls:\n%s\ntree:\n%s\noos:\n%s", all, read(t, rep.Output, "_all", "urls.tree.txt"), read(t, rep.Output, "out-of-scope.jsonl"))
 	if err := filepath.WalkDir(rep.Output, func(p string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.Contains(read(t, p), "SUPERSECRET") {
-			t.Errorf("secret leaked into %s", p)
+		if err == nil && !d.IsDir() {
+			for _, secret := range []string{"SUPERSECRET", leakedKey} {
+				if strings.Contains(read(t, p), secret) {
+					t.Errorf("%s leaked into %s", secret, p)
+				}
+			}
 		}
 		return err
 	}); err != nil {

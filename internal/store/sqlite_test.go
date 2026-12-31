@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -249,5 +250,51 @@ func TestRelativePath(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join("data", "orca.db")); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestContentMatches(t *testing.T) {
+	s, _ := open(t)
+	j := newJob(t, s)
+	d := disc(t, "https://example.com/app.js", "katana", "", 1)
+	hidden, err := urlx.Parse("https://api.example.com/hidden") // opened, but not reported by the tool
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := model.Batch{Discoveries: []model.Discovery{d}, Observations: []model.Observation{
+		{URL: d.URL, Method: "GET", Status: 200, ContentType: "text/javascript"},
+		{URL: d.URL, Method: "GET", Status: 404},
+		{URL: hidden, Method: "GET", Status: 200},
+	}, Contents: []model.Content{
+		{URL: d.URL, Method: "GET", Status: 200, State: model.ContentRead, Matches: []model.ContentMatch{{Rule: "jwt", Evidence: "eyJ…", Line: 7, Count: 1}, {Rule: "aws", Evidence: "AKIA…", Line: 3, Count: 2}}},
+		{URL: hidden, Method: "GET", Status: 200, State: model.ContentPartial, Matches: []model.ContentMatch{{Rule: "jwt", Evidence: "eyJ…", Line: 1, Count: 1}}},
+	}}
+	again := model.Batch{Contents: []model.Content{ // a worse second look changes nothing
+		{URL: d.URL, Method: "GET", Status: 200, State: model.ContentPartial, Matches: []model.ContentMatch{{Rule: "jwt", Evidence: "eyJ…", Line: 9, Count: 1}}}}}
+	for _, b := range []model.Batch{b, b, again} {
+		if err := s.Ingest(t.Context(), j.Seq, j.ProgramID, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pages, err := s.ContentMatches(t.Context(), j.Seq, Filter{})
+	if err != nil || len(pages) != 2 || pages[0].URL.Normalized != hidden.Normalized || pages[1].URL.Normalized != d.URL.Normalized {
+		t.Fatalf("%+v %v", pages, err)
+	}
+	if want := []model.ContentMatch{{Rule: "aws", Evidence: "AKIA…", Line: 3, Count: 2}, {Rule: "jwt", Evidence: "eyJ…", Line: 7, Count: 1}}; !slices.Equal(pages[1].Matches, want) {
+		t.Errorf("matches %+v", pages[1].Matches)
+	}
+	if o := pages[1].Observed; len(o) != 2 || o[0].Content != model.ContentRead || o[1].Content != model.ContentNotRead {
+		t.Errorf("responses %+v", o)
+	}
+	if pages[0].RegisteredDomain != "example.com" || pages[0].Observed[0].Content != model.ContentPartial {
+		t.Errorf("page %+v", pages[0])
+	}
+	if r := dump(t, s, j.Seq, Filter{}); len(r) != 1 || r[0].Observed[0].Content != model.ContentRead {
+		t.Errorf("a page that no tool reported is not a result: %+v", r)
+	}
+	for f, want := range map[Filter]int{{Host: "api.example.com"}: 1, {Domain: "example.com"}: 2, {Domain: "example.org"}: 0} {
+		if pages, err := s.ContentMatches(t.Context(), j.Seq, f); err != nil || len(pages) != want {
+			t.Errorf("%+v: %d pages, %v", f, len(pages), err)
+		}
 	}
 }

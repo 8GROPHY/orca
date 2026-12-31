@@ -181,6 +181,95 @@ func TestOutputFormats(t *testing.T) {
 	}
 }
 
+func TestReport(t *testing.T) {
+	base := setup(t)
+	run := func(want int, args ...string) (runReport, string) {
+		t.Helper()
+		code, out, errOut := orca(t, "", append(append(base[:2:2], "--json"), args...)...)
+		var rep runReport
+		if err := json.Unmarshal([]byte(out), &rep); err != nil || code != want {
+			t.Fatalf("orca %v exited with %d, want %d, %v\n%s%s", args, code, want, err, out, errOut)
+		}
+		return rep, errOut
+	}
+	// written lists the report files that exist, and checks that ORCA names
+	// exactly these.
+	written := func(rep runReport) string {
+		t.Helper()
+		files, err := filepath.Glob(filepath.Join(rep.Output, "report.*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		named := slices.Sorted(slices.Values(rep.Report))
+		if !slices.Equal(files, named) || (rep.Leads != nil) != (len(files) > 0) {
+			t.Errorf("wrote %q, but reported %q with leads %v", files, named, rep.Leads)
+		}
+		for i := range files {
+			files[i] = filepath.Ext(files[i])
+		}
+		return strings.Join(files, " ")
+	}
+	recon := []string{"recon", "--target", "example.com", "--tools", "urlfinder", "--profile", "once"}
+	with := func(args string) []string { return append(recon[:len(recon):len(recon)], strings.Fields(args)...) }
+	for args, want := range map[string][2]string{ // result files, report files
+		"":                                {".txt", ""},
+		"--report":                        {".txt", ".html"},
+		"--report --tree --format csv":    {".csv", ".html"},
+		"--report-format md":              {".txt", ".md"},
+		"--report --report-format md,csv": {".txt", ".csv .md"},
+		"--report-format html,json --report-format .CSV --format jsonl": {".jsonl", ".csv .html .json"},
+	} {
+		rep, _ := run(0, with(args)...)
+		reports := written(rep)
+		for _, f := range rep.Report { // the other files follow --format alone
+			if err := os.Remove(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := extensions(t, rep.Output); got != want[0] || reports != want[1] {
+			t.Errorf("recon %s wrote %s and the report %s, want %s", args, got, reports, want)
+		}
+	}
+
+	// The result for people names the report too.
+	code, out, _ := orca(t, "", append(base[:2:2], with("--report")...)...)
+	if code != 0 || !strings.Contains(out, "report.html\n") || !strings.Contains(out, "0 high, 0 medium and 1 low priority, to check by hand") {
+		t.Errorf("exit code %d\n%s", code, out)
+	}
+
+	// Resuming keeps the report of the run unless told otherwise.
+	fail := filepath.Join(filepath.Dir(base[1]), "fail")
+	if err := os.WriteFile(fail, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	broken, _ := run(exitFailure, with("--report-format md")...)
+	for _, c := range []struct{ args, want string }{{"", ".md"}, {"--report-format json", ".json"}, {"--format csv", ".json"}, {"--report", ".html"}} {
+		rep, _ := run(exitFailure, append([]string{"jobs", "resume", broken.Run}, strings.Fields(c.args)...)...)
+		if got := written(rep); got != c.want {
+			t.Errorf("resume %s wrote the report %s, want %s", c.args, got, c.want)
+		}
+	}
+	plain, _ := run(exitFailure, recon...)
+	if rep, _ := run(exitFailure, "jobs", "resume", plain.Run); written(rep) != "" {
+		t.Errorf("resuming added a report: %q", rep.Report)
+	}
+
+	// An export writes the directory alone to standard output.
+	if err := os.Remove(fail); err != nil {
+		t.Fatal(err)
+	}
+	done, _ := run(0, recon...)
+	dir := t.TempDir()
+	code, out, errOut := orca(t, "", append(base[:2:2], "results", "export", "--run", done.Run, "--report", "--output-dir", dir)...)
+	if code != 0 || strings.Count(out, "\n") != 1 || !strings.HasPrefix(out, dir) || !strings.Contains(errOut, "report.html") {
+		t.Errorf("exit code %d\n%s\n%s", code, out, errOut)
+	}
+	page, err := os.ReadFile(filepath.Join(strings.TrimSpace(out), "report.html"))
+	if err != nil || !bytes.Contains(page, []byte("ORCA requested none of these pages itself")) {
+		t.Errorf("the report does not say what it is missing: %v", err)
+	}
+}
+
 func TestFormatErrors(t *testing.T) {
 	base := setup(t)
 	recon := "recon --tools urlfinder --target example.com "
@@ -196,6 +285,13 @@ func TestFormatErrors(t *testing.T) {
 		"jobs resume x --format xml":             `unsupported format "xml"`,
 		"jobs resume x --format txt --no-export": "--format conflicts with --no-export",
 		"results export --run x --format xml":    `unsupported format "xml"`,
+		recon + "--report-format pdf":            `unsupported format "pdf"; use one or more of html, md, json, csv`,
+		recon + "--report-format=":               "a format is empty",
+		recon + "--report html":                  `choose the formats of the report with --report-format html`,
+		recon + "--report html,csv":              `with --report-format html,csv`,
+		recon + "--report --no-export":           "--report conflicts with --no-export",
+		recon + "--report-format md --no-export": "--report conflicts with --no-export",
+		"jobs resume x --report --no-export":     "--report conflicts with --no-export",
 		"results export --run x --format a b":    `unsupported format "a"`,
 	} {
 		code, out, errOut := orca(t, "", append(base[:2:2], strings.Fields(args)...)...)

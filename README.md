@@ -14,7 +14,7 @@
 [![Linux, macOS and Windows](https://img.shields.io/badge/runs%20on-Linux%20%7C%20macOS%20%7C%20Windows-3f5662?labelColor=24292e)](#install)
 [![MIT License](https://img.shields.io/badge/license-MIT-c93a20?labelColor=24292e)](LICENSE)
 
-**[Install](#install)** · **[Quick start](#quick-start)** · **[Use cases](#use-cases)** · **[Commands](#commands)** · **[Results](#results)** · **[Output formats](#output-formats)** · **[Configuration](#configuration)** · **[Roadmap](#roadmap)** · **[Design](docs/SPEC.md)**
+**[Install](#install)** · **[Quick start](#quick-start)** · **[Use cases](#use-cases)** · **[Commands](#commands)** · **[Results](#results)** · **[Output formats](#output-formats)** · **[Security report](#security-report)** · **[Configuration](#configuration)** · **[Roadmap](#roadmap)** · **[Design](docs/SPEC.md)**
 
 </div>
 
@@ -89,6 +89,7 @@ Exports replace passwords and sensitive parameter values with <code>REDACTED</co
 - **Follow-up crawling** of new in-scope hosts, and of in-scope links between hosts.
 - **Safe by default.** Private and reserved addresses are refused unless your scope names them.
 - **Only the files you ask for.** `--format` picks TXT, JSON, JSON Lines or CSV. See [Output formats](#output-formats).
+- **A security report when you want one.** `--report` groups the endpoints, points out what deserves a check by hand and draws the graphs. See [Security report](#security-report).
 - **One binary, no services.** Storage is a local SQLite file.
 
 ORCA discovers and organizes. It does not exploit anything, and it does not claim that a URL is vulnerable.
@@ -256,6 +257,12 @@ orca results export --run RUN_ID --javascript --output-dir ./javascript
 orca results export --run RUN_ID --parameterized --format txt,csv --output-dir ./parameters
 ```
 
+**Get a report of what to check first,** with graphs, as one HTML file:
+
+```sh
+orca recon --program acme --input targets.txt --tree --report
+```
+
 **Test an internal application.** Private addresses need an explicit range:
 
 ```sh
@@ -297,6 +304,7 @@ Main options of `orca recon`:
 | `--headless` | Let Katana drive an installed Chrome |
 | `--format` | Result file formats: `txt` (default), `json`, `jsonl`, `csv`, or several as in `txt,json`; see [Output formats](#output-formats) |
 | `--tree`, `--output-layout` | Tree or flat results |
+| `--report`, `--report-format` | Also write a [security report](#security-report), as `html` (default), `md`, `json` or `csv` |
 | `--output-dir`, `--no-export` | Where to write results, or store them only |
 | `--include-secrets` | Turn redaction off |
 
@@ -362,7 +370,7 @@ orca recon --target example.com --format txt,json   # both
 | `jsonl` | Large results, one JSON record per line | `urls.jsonl`, `endpoints.jsonl` | `hosts.jsonl`, `out-of-scope.jsonl` |
 | `csv` | Spreadsheets | `urls.csv` | `hosts.csv`, `out-of-scope.csv` |
 
-The only other file is `.orca-run`, a small marker in every run's folder. ORCA uses it to recognize its own results, so that it never replaces anything else.
+`--report` adds [one more file](#security-report). Otherwise, the only other file is `.orca-run`, a small marker in every run's folder. ORCA uses it to recognize its own results, so that it never replaces anything else.
 
 ### Output options
 
@@ -374,8 +382,10 @@ These work with `orca recon`, `orca jobs resume` and `orca results export`:
 | `--tree` | One folder per registered domain and host | None; the same as `--output-layout tree` | Off |
 | `--output-layout` | Folder layout | `flat`, `tree` | `flat`, or the configured layout |
 | `--output-dir` | Where to write results | A folder | `results`, or the configured folder |
+| `--report` | Also write a [security report](#security-report) | None | Off; `jobs resume` keeps the report the run already has |
+| `--report-format` | File formats of the report; implies `--report` | `html`, `md`, `json`, `csv`; several are separated by commas, without spaces | `html` |
 | `--include-secrets` | Turn redaction off | None | Off |
-| `--no-export` | Store the run without writing files; not for `results export` | None; cannot be combined with `--format` | Off |
+| `--no-export` | Store the run without writing files; not for `results export` | None; cannot be combined with `--format` or `--report` | Off |
 
 Upper case and a leading dot are accepted, so `--format .TXT` works too.
 
@@ -450,7 +460,93 @@ These end with exit code 2 before anything is crawled or written:
 | `--format xml` | `unsupported format "xml"; use one or more of txt, json, jsonl, csv` |
 | `--format txt json` | `unexpected argument "json"; separate formats with commas, as in --format txt,json` |
 | `--format json --no-export` | `--format conflicts with --no-export, which writes no files` |
+| `--report html` | `unexpected argument "html"; choose the formats of the report with --report-format html` |
+| `--report --no-export` | `--report conflicts with --no-export, which writes no files` |
 | `--tree --output-layout flat` | `--tree conflicts with --output-layout flat` |
+
+## Security report
+
+`--report` adds a security analysis to a scan. Without the option, ORCA writes no report.
+
+```sh
+orca recon --target example.com --tree --report                  # adds report.html
+orca recon --target example.com --report-format html,md,csv      # several formats
+orca results export --run RUN_ID --report --output-dir ./report  # for an earlier run
+```
+
+<div align="center">
+<img src="docs/assets/report.png" width="820" alt="Top of an ORCA security report: 15 high, 29 medium and 25 low priority leads on 73 endpoints and 5 hosts, 19 internal details, a bar chart of endpoints by group, and a bar chart of leads by pattern.">
+<br>
+<sub>A real report of a made-up shop on a local test server.</sub>
+</div>
+
+> [!NOTE]
+> The report lists **leads**, not vulnerabilities. A lead is a match that deserves a check by hand. ORCA does not test it, open it again or use a credential that it finds. The priority says what to look at first, not how severe a problem is.
+
+The report has:
+
+- **Graphs:** endpoints by group, leads by pattern and by host, how the endpoints answered, and which host has which kind of endpoint.
+- **Leads** by priority, each with the reason, the way to check it, and the status codes that ORCA saw. The HTML report can filter them.
+- **Internal details:** the values that pages and scripts give away about the systems behind the website, each with the page and line. See [Internal details](#internal-details).
+- **Endpoints by group:** Authentication, Admin, Management, API, User accounts, Payments and orders, Files and transfers, Sensitive files, JavaScript, Static files and Other. An endpoint can be in several groups. Groups follow from the words in a URL, so they are a guess.
+- **Coverage:** what ORCA did not request, could not read or did not crawl.
+- **Patterns:** ORCA applies them itself. The report also has the `grep` commands to repeat the search in `urls.txt` or in pages that you saved.
+
+| `--report-format` | File | Good for |
+|---|---|---|
+| `html` | `report.html` | Reading and presenting. One file that works offline and prints well |
+| `md` | `report.md` | Notes and tickets. It has a checkbox for every lead and a place for your notes |
+| `json` | `report.json` | Scripts. It has every endpoint with its groups, patterns and the values found on it |
+| `csv` | `report.csv` | Spreadsheets. One row per endpoint, with the values found on it |
+
+The files are in the run's folder, beside `summary.txt`. `--report` and `--format` are independent.
+
+### What it looks for
+
+| Priority | In URLs | In the content of responses |
+|---|---|---|
+| High | Credentials in a URL, files such as `.env`, `id_rsa`, `terraform.tfstate` and `.aws/credentials`, repositories such as `.git`, backups, database dumps and source archives, debug and monitoring pages | Private keys, credentials of [60 services](#credentials-of-services), Supabase service keys, logins and tokens in scripts, chat webhooks, connection strings with a password, lines of an `.env` or properties file, password hashes, debug output, server code, lists of cloud storage files |
+| Medium | Exports such as `customers.csv`, configuration files, logs, source maps, admin and operations interfaces, API documentation, GraphQL, uploads, internal areas such as `/internal/`, personal data in a URL, parameters that name an address, a file or a command, server errors | Other passwords and keys in code, password fields that are filled in, comments about a login, Google API keys, JSON web tokens, fields with personal or payment data, database and other error messages, API descriptions, directory listings, signed Azure addresses, AWS identity pools, paths such as `/api/internal/users` |
+| Low | Debug and role switches, sort and filter settings, texts for the page, object numbers, old interfaces such as `/cgi-bin/`, files from development, test and internal hosts | Internal hosts, private addresses, test hosts of the same domain, file paths of the server, cloud accounts and storage |
+
+A page that answered only with 404 or 410 gets low priority, unless its address or content holds a credential.
+
+### Credentials of services
+
+These credentials have a format of their own. The report names the service and shows the first and last characters, for example `Stripe sk_l…dcQ2`.
+
+| Kind | Services |
+|---|---|
+| Cloud | AWS, Azure, Google Cloud, Alibaba Cloud, DigitalOcean, Cloudflare, Heroku, Databricks, Supabase, PlanetScale, Netlify, Fly.io, Tailscale |
+| Development | GitHub, GitLab, Atlassian, npm, PyPI, RubyGems, Docker Hub, Artifactory, Terraform, HashiCorp Vault, Pulumi, Doppler, 1Password, CircleCI, SonarQube, Postman, Sentry, Grafana, Dynatrace, Figma, Linear, Notion |
+| Payments and shops | Stripe, Braintree, Square, Flutterwave, Plaid, Shopify, EasyPost, Shippo |
+| Messages and mail | Slack, Telegram, SendGrid, Mailgun, Mailchimp, Brevo, HubSpot, Facebook |
+| AI | OpenAI, Anthropic, Hugging Face, OpenRouter, Groq, Replicate, xAI, Perplexity, LangSmith |
+
+Placeholders and well-known examples are dropped. A match does not mean that the credential works, and ORCA never tries it.
+
+### Internal details
+
+With `--report`, ORCA takes these values out of the pages and scripts that the crawlers open:
+
+| Kind | Examples |
+|---|---|
+| Internal hosts | `http://billing.corp:8080/api/v1`, `redis01.internal:6379`, `orders.shop.svc.cluster.local`, `http://localhost:3000/` |
+| Private addresses | `10.20.4.17`, `http://192.168.14.6:9200/`, `10.20.0.0/16`, `169.254.169.254` |
+| Test and staging hosts | `dev-api.example.com`, only for the domain of the page |
+| Internal paths | `/api/internal/reports`, `/private/export` |
+| File paths of the server | `/var/www/shop/index.php`, `/home/deploy/app/config.py`, `C:\inetpub\wwwroot\shop` |
+| Cloud resources | `arn:aws:sqs:eu-west-1:404040505060:orders`, `acme-uploads.s3.eu-west-1.amazonaws.com`, `a1b2c3.execute-api.eu-west-1.amazonaws.com/prod` |
+
+ORCA only records these values. It does not contact a host because a page names it, and it does not add it to the results or the scope. The report marks hosts that the run also has URLs of. Names such as `this.state.local` in scripts look like hosts, so ORCA drops names that are probably code and can miss an unusual one.
+
+### What it reads, stores and shows
+
+- With `--report`, ORCA also looks for leaks in the pages and scripts that Katana and GoSpider open. **It sends no extra requests for this.** Of a match, it stores the pattern, the line and a short extract, with credentials shortened as in `AKIA…ZAM2`. It never stores the page or a complete credential from it. Of personal data and comments, it stores only the name of the field or the word that matched.
+- A run that was started without `--report` did not read any content. A report of such a run covers its URLs only, and says so.
+- ORCA reads the first 4 MiB of a response. It cannot read content that is compressed with Brotli or Zstandard, which mainly happens with `--headless`. The report counts such responses.
+- URLs that only a web archive or a link named were never requested, so nothing is known about their content.
+- Credentials, and personal data in parameters such as `email`, are replaced by `REDACTED` or shortened. `--include-secrets` shows parameter values in full, but never a credential found in a page. Read a report once more before you share it.
 
 ## Configuration
 
@@ -517,7 +613,7 @@ cmd/orca/       program entry point
 configs/        example configuration
 docs/SPEC.md    architecture and design
 docs/assets/    README artwork and the scripts that draw it
-internal/       scope engine, proxy, tool adapters, job engine, storage, exports, CLI
+internal/       scope engine, proxy, tool adapters, job engine, storage, analysis, reports, exports, CLI
 scripts/        maintenance scripts
 ```
 
@@ -527,7 +623,7 @@ scripts/        maintenance scripts
 |---|---|---|
 | **Standalone engine** | Scope proxy, three crawlers, one dataset, tree-shaped exports | **Built** |
 | Distributed workers | One coordinator, many machines | Designed |
-| Endpoint intelligence | Classification and explained scoring | Designed |
+| Endpoint intelligence | Endpoint groups and leads in the [security report](#security-report) are built. JavaScript analysis and explained scoring are not | Started |
 | History | Run comparison and schedules | Designed |
 | Hardening | OS-level sandbox and published benchmarks | Planned |
 
@@ -535,7 +631,8 @@ The full design is in [docs/SPEC.md](docs/SPEC.md).
 
 ## Limitations
 
-- ORCA runs on one machine. Distributed workers, endpoint classification and scoring, run comparison and scheduling are designed in [docs/SPEC.md](docs/SPEC.md) and **not built yet**.
+- ORCA runs on one machine. Distributed workers, endpoint scoring, run comparison and scheduling are designed in [docs/SPEC.md](docs/SPEC.md) and **not built yet**.
+- The security report matches patterns. It misses leaks that no pattern describes, and some matches are harmless.
 - The crawlers are not sandboxed by the operating system. ORCA gives them its proxy as their only route, but a tool that ignored its settings could connect directly.
 - URLFinder's own archive queries are not limited by path rules, rate limits or headers. Its results are scope-checked.
 - On Windows, stopping a run ends the crawler but not programs it started, such as a headless browser. Result files get the permissions of the folder they are in.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"slices"
@@ -17,24 +18,28 @@ import (
 	"github.com/8GROPHY/orca/internal/engine"
 	"github.com/8GROPHY/orca/internal/export"
 	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/report"
 	"github.com/8GROPHY/orca/internal/scope"
 	"github.com/8GROPHY/orca/internal/store"
 	"github.com/8GROPHY/orca/internal/target"
 	"github.com/8GROPHY/orca/internal/urlx"
 )
 
-// formatList is the value of --format. It rejects unknown formats while the
-// command line is read, before anything runs.
-type formatList []string
+// formatList is the value of --format and --report-format. It rejects unknown
+// formats while the command line is read, before anything runs.
+type formatList struct {
+	names []string
+	parse func([]string) ([]string, error)
+}
 
 func (l *formatList) Set(s string) error {
-	f, err := export.ParseFormats(append(slices.Clone(*l), strings.Split(s, ",")...))
+	f, err := l.parse(append(slices.Clone(l.names), strings.Split(s, ",")...))
 	if err == nil {
-		*l = f
+		l.names = f
 	}
 	return err
 }
-func (l *formatList) String() string { return strings.Join(*l, ",") }
+func (l *formatList) String() string { return strings.Join(l.names, ",") }
 func (l *formatList) Type() string   { return "formats" }
 
 // outputFlags are shared by recon, jobs resume and results export.
@@ -42,16 +47,21 @@ type outputFlags struct {
 	dir, layout string
 	tree        bool
 	formats     formatList
+	report      bool
+	reportAs    formatList
 	secrets     bool
 	noExport    bool
 }
 
 func (o *outputFlags) register(cmd *cobra.Command, defaultFormats string) {
 	f := cmd.Flags()
+	o.formats.parse, o.reportAs.parse = export.ParseFormats, export.ParseReportFormats
 	f.Var(&o.formats, "format", "result file formats, separated by commas: "+strings.Join(export.Formats, ", ")+" (default: "+defaultFormats+")")
 	f.StringVar(&o.dir, "output-dir", "", "directory for results (default from configuration: results)")
 	f.StringVar(&o.layout, "output-layout", "", "flat or tree")
 	f.BoolVar(&o.tree, "tree", false, "same as --output-layout tree; works with every format")
+	f.BoolVar(&o.report, "report", false, "also write a security analysis report with graphs (report.html)")
+	f.Var(&o.reportAs, "report-format", "report formats, separated by commas: "+strings.Join(report.Formats, ", ")+" (default: html); implies --report")
 	f.BoolVar(&o.secrets, "include-secrets", false, "write credentials and sensitive parameter values in plain text")
 }
 
@@ -63,11 +73,19 @@ func (o *outputFlags) registerNoExport(cmd *cobra.Command) {
 func (o *outputFlags) options(c config.Config) (export.Options, error) {
 	out := export.Options{Dir: c.Output.Dir, Layout: c.Output.Layout, ByTool: c.Output.ByTool, IncludeSecrets: o.secrets,
 		Formats: export.DefaultFormats}
-	if len(o.formats) > 0 {
+	if len(o.formats.names) > 0 {
 		if o.noExport {
 			return out, usageError("--format conflicts with --no-export, which writes no files")
 		}
-		out.Formats = o.formats
+		out.Formats = o.formats.names
+	}
+	if o.report || len(o.reportAs.names) > 0 {
+		if o.noExport {
+			return out, usageError("--report conflicts with --no-export, which writes no files")
+		}
+		if out.Report = o.reportAs.names; len(out.Report) == 0 {
+			out.Report = report.Formats[:1]
+		}
 	}
 	if o.dir != "" {
 		out.Dir = o.dir
@@ -87,14 +105,17 @@ func (o *outputFlags) options(c config.Config) (export.Options, error) {
 	return out, nil
 }
 
-// outputArgs accepts no arguments. It explains the likely mistake of writing
-// "--format txt json".
+// outputArgs accepts no arguments. It explains the likely mistakes of writing
+// "--format txt json" and "--report html".
 func outputArgs(cmd *cobra.Command, args []string) error {
 	if len(args) == 0 {
 		return nil
 	}
 	if _, err := export.ParseFormats(args[:1]); err == nil {
 		return usageError("unexpected argument %q; separate formats with commas, as in --format txt,json", args[0])
+	}
+	if _, err := export.ParseReportFormats(strings.Split(args[0], ",")); err == nil {
+		return usageError("unexpected argument %q; choose the formats of the report with --report-format %s", args[0], args[0])
 	}
 	return &exitError{exitUsage, cobra.NoArgs(cmd, args)}
 }
@@ -122,10 +143,16 @@ Without --program, ORCA creates a program whose scope is exactly the targets
 you supplied. Other hosts that turn up are recorded, but never requested.
 
 Results are written as .txt files. Use --format to choose other formats; only
-the ones you name are written.`,
+the ones you name are written.
+
+With --report, ORCA also sorts the endpoints into groups such as authentication
+and administration, and looks for patterns that deserve a check by hand. It
+reads the pages that the crawlers open anyway and sends no extra requests.`,
 		Example: `  orca recon --input subdomains.txt --tree
   orca recon --input subdomains.txt --tree --format json
   orca recon --target example.com --format txt,json
+  orca recon --target example.com --tree --report
+  orca recon --target example.com --report-format html,csv
   subfinder -d example.com -silent | orca recon --input - --tree
   orca recon --program example-program --input targets.txt --tree
   orca recon --target example.com --tools katana --include-subdomains`,
@@ -192,7 +219,7 @@ the ones you name are written.`,
 				}
 				e := a.engine(s, runner)
 				job, checked, err := e.Create(ctx, engine.Request{Program: prog, ProfileName: profileName,
-					Profile: p.Capped(a.cfg.Programs[prog.Name]), Resolve: a.cfg.Resolve, Targets: ts})
+					Profile: p.Capped(a.cfg.Programs[prog.Name]), Resolve: a.cfg.Resolve, Targets: ts, ReadContent: len(opts.Report) > 0})
 				a.reportRejected(prog, checked, of.noExport, opts.Formats)
 				if errors.Is(err, engine.ErrNoTargets) {
 					return &exitError{exitScope, err}
@@ -477,7 +504,10 @@ type runReport struct {
 	State   model.JobState `json:"state"`
 	Output  string         `json:"output,omitempty"`
 	Formats []string       `json:"formats,omitempty"`
-	Hosts   map[string]int `json:"host_status"` // number of hosts by outcome; the hosts file has each one
+	Report  []string       `json:"report,omitempty"`           // files
+	Leads   *report.Counts `json:"leads,omitempty"`            // of the report, by priority
+	Details int            `json:"internal_details,omitempty"` // that the report lists
+	Hosts   map[string]int `json:"host_status"`                // number of hosts by outcome; the hosts file has each one
 	Stats   model.JobStats `json:"stats"`
 	Error   string         `json:"error,omitempty"`
 }
@@ -516,10 +546,14 @@ func (a *app) runJob(ctx context.Context, s store.Store, e *engine.Engine, job m
 	}
 	rep.State = state
 	if !noExport {
-		if rep.Output, err = export.Write(ctx, s, job, opts); err != nil {
+		var totals report.Totals
+		if rep.Output, totals, err = export.WriteReport(ctx, s, job, opts); err != nil {
 			runErr = errors.Join(runErr, fmt.Errorf("results are stored, but the export failed: %w", err))
 		} else {
 			rep.Formats = opts.Formats
+			if len(opts.Report) > 0 {
+				rep.Report, rep.Leads, rep.Details = export.ReportFiles(rep.Output, opts.Report), &totals.Leads, totals.Internal
+			}
 		}
 	}
 	if runErr != nil {
@@ -548,6 +582,19 @@ func (a *app) runJob(ctx context.Context, s store.Store, e *engine.Engine, job m
 		return nil
 	}
 	return &exitError{code: code, err: runErr}
+}
+
+// printLeads says where the security report is and how much there is to check.
+func printLeads(w io.Writer, files []string, leads *report.Counts, details int) {
+	for _, f := range files {
+		fmt.Fprintf(w, "  Report        %s\n", f)
+	}
+	if leads != nil {
+		fmt.Fprintf(w, "  Leads         %d high, %d medium and %d low priority, to check by hand\n", leads.High, leads.Medium, leads.Low)
+	}
+	if details > 0 {
+		fmt.Fprintf(w, "  Internal      %d internal hosts, addresses, paths and other details\n", details)
+	}
 }
 
 func (a *app) printReport(r runReport) {
@@ -581,6 +628,7 @@ func (a *app) printReport(r runReport) {
 		fmt.Fprintf(w, "  Results       %s\n", r.Output)
 		fmt.Fprintf(w, "  Format        %s\n", strings.Join(r.Formats, ", "))
 	}
+	printLeads(w, r.Report, r.Leads, r.Details)
 	switch r.State {
 	case model.JobPaused:
 		fmt.Fprintf(w, "The run is incomplete. Continue it with: orca jobs resume %s\n", r.Run)

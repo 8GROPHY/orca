@@ -67,7 +67,10 @@ type Engine struct {
 	// Program returns the configured ceilings and headers of a program.
 	Program func(name string) config.Program
 	Getenv  func(string) string
-	// Progress, when set, is called after every task.
+	// ReadContent looks for leaks in the responses that the crawlers receive,
+	// also in a run that was created without it.
+	ReadContent bool
+	// Progress, when set, is called after every task, one call at a time.
 	Progress func(model.Task)
 
 	leaseTTL    time.Duration // 0 means defaultLeaseTTL
@@ -84,6 +87,9 @@ const (
 type settings struct {
 	Profile config.Profile    `json:"profile"`
 	Resolve map[string]string `json:"resolve,omitempty"`
+	// ReadContent applies the report's patterns to the responses that the
+	// crawlers receive.
+	ReadContent bool `json:"read_content,omitempty"`
 }
 
 // Request describes a new run.
@@ -93,6 +99,7 @@ type Request struct {
 	Profile     config.Profile
 	Resolve     map[string]string
 	Targets     []model.Target
+	ReadContent bool // see Engine.ReadContent
 }
 
 // LoadPolicy builds the policy of a scope revision (0 means current).
@@ -196,7 +203,7 @@ func (e *Engine) Create(ctx context.Context, req Request) (model.Job, []model.Ta
 	slices.SortFunc(tasks, func(a, b model.Task) int {
 		return cmp.Or(cmp.Compare(slices.Index(req.Profile.Tools, a.Tool), slices.Index(req.Profile.Tools, b.Tool)), strings.Compare(a.Seed, b.Seed))
 	})
-	snap, err := json.Marshal(settings{Profile: req.Profile, Resolve: req.Resolve})
+	snap, err := json.Marshal(settings{Profile: req.Profile, Resolve: req.Resolve, ReadContent: req.ReadContent})
 	if err != nil {
 		return job, targets, err
 	}

@@ -157,15 +157,56 @@ type Rejected struct {
 	Reason string `json:"reason"`
 }
 
+// ContentState says how much of a response's content was read for patterns.
+type ContentState int
+
+// Content states. The highest one wins when a page is requested twice.
+const (
+	ContentNotRead    ContentState = iota // not asked for, or the body never came
+	ContentUnreadable                     // compressed in a way ORCA cannot read
+	ContentPartial
+	ContentMedia // images, sound, video, fonts and other binary data
+	ContentRead
+)
+
+// ContentMatch is a pattern found in the content of a response. Evidence never
+// holds a complete credential.
+type ContentMatch struct {
+	Rule     string `json:"rule"`
+	Evidence string `json:"evidence"`
+	Line     int    `json:"line"`
+	Count    int    `json:"count"`
+}
+
+// Content is what reading one response for patterns gave.
+type Content struct {
+	URL     urlx.URL
+	Method  string
+	Status  int
+	State   ContentState
+	Matches []ContentMatch
+}
+
+// PageMatches are the patterns found on one page.
+type PageMatches struct {
+	URL              urlx.URL
+	RegisteredDomain string
+	Observed         []ObservedResponse
+	Matches          []ContentMatch
+}
+
 // Batch is a unit of idempotent ingestion.
 type Batch struct {
 	Discoveries  []Discovery
 	Observations []Observation
 	Rejected     []Rejected
+	Contents     []Content // each belongs to an earlier or the same batch's observation
 }
 
 // Len returns the number of items in the batch.
-func (b *Batch) Len() int { return len(b.Discoveries) + len(b.Observations) + len(b.Rejected) }
+func (b *Batch) Len() int {
+	return len(b.Discoveries) + len(b.Observations) + len(b.Rejected) + len(b.Contents)
+}
 
 // Provenance is one deduplicated discovery event of an exported URL.
 type Provenance struct {
@@ -180,6 +221,8 @@ type ObservedResponse struct {
 	Method      string `json:"method"`
 	Status      int    `json:"status"`
 	ContentType string `json:"content_type,omitempty"`
+
+	Content ContentState `json:"-"`
 }
 
 // URLRecord is a canonical URL as seen by one run.
