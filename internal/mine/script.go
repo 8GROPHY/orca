@@ -278,7 +278,11 @@ func (s *scriptReader) expression(i int) int {
 			return end - 1
 		}
 	case strings.HasPrefix(value, "/"):
-		if !plausible(value) || base != "" && !ctx.call && !strings.Contains(value[1:], "/") {
+		if !plausible(value) {
+			return end - 1
+		}
+		if base != "" && !ctx.call && !strings.Contains(value[1:], "/") {
+			s.set(start-1, base, value) // too little to report by itself
 			return end - 1
 		}
 	default:
@@ -293,7 +297,7 @@ func (s *scriptReader) expression(i int) int {
 	if strings.ContainsAny(value, " \"'<>\\^|\t\n") || strings.Contains(value, "*") {
 		return end - 1
 	}
-	if s.is(start-1, '=') && base != "page" {
+	if base != "page" {
 		s.set(start-1, base, value)
 	}
 	s.c.address(model.Route{Method: ctx.method, Params: ctx.params, Source: s.source, File: s.file, Line: s.lineAt(first)}, base, value)

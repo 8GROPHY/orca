@@ -35,12 +35,17 @@ const leakedKey = "AKIA" + "Q3EGR7XTKB5WZAM2"
 type site struct {
 	mu   sync.Mutex
 	hits map[string]int // host+path of every request that arrived
+	app  spa
 }
 
 func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.hits[r.Host+r.URL.Path]++
 	s.mu.Unlock()
+	if r.Host == "spa.test" {
+		s.app.ServeHTTP(w, r)
+		return
+	}
 	html := func(body string) {
 		w.Header().Set("Content-Type", "text/html")
 		fmt.Fprintf(w, "<html><body>%s</body></html>", body)
@@ -128,8 +133,9 @@ func read(t *testing.T, parts ...string) string {
 }
 
 // workspace starts the site and the archive, and returns a function that runs
-// ORCA with its own database and results directory.
-func workspace(t *testing.T) (*site, func(stdin string, args ...string) (int, string)) {
+// ORCA with its own database and results directory. Extra lines are added to its
+// configuration.
+func workspace(t *testing.T, extra ...string) (*site, func(stdin string, args ...string) (int, string)) {
 	t.Helper()
 	if os.Getenv("ORCA_E2E") == "" {
 		t.Skip("set ORCA_E2E=1 to run")
@@ -140,12 +146,12 @@ func workspace(t *testing.T) (*site, func(stdin string, args ...string) (int, st
 	conf := filepath.Join(dir, "orca.yaml")
 	var resolve strings.Builder
 	for _, h := range []string{"example.test", "api.example.test", "admin.example.test", "out.test", "cdn.test", "shop.other.test",
-		"billing.corp", "dev-api.example.test"} {
+		"billing.corp", "dev-api.example.test", "spa.test"} {
 		fmt.Fprintf(&resolve, "  %s: %s\n", h, loopback)
 	}
 	fmt.Fprintf(&resolve, "  dead.example.test: %s\n  inside.example.test: 10.0.0.1\n", deadLoopback)
 	if err := os.WriteFile(conf, []byte("data_dir: "+dir+"/data\noutput: {dir: "+dir+"/results}\nresolve:\n"+resolve.String()+
-		"profiles:\n  e2e: {rate_per_host: 200, rate_total: 500, timeout: 40s, retries: 0, expand_hosts: 5}\n"), 0o600); err != nil {
+		"profiles:\n  e2e: {rate_per_host: 200, rate_total: 500, timeout: 40s, retries: 0, expand_hosts: 5}\n"+strings.Join(extra, "\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return s, func(stdin string, args ...string) (int, string) {

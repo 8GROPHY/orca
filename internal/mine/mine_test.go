@@ -59,6 +59,7 @@ func TestScript(t *testing.T) {
 		{"fields", "class A{http=i(H);server=e.server;host=this.server+`/api/Users`;all(){return this.http.get(this.host+`/`)}one(t){return this.http.put(`${this.host}/${t}`)}}" +
 			"class B{host=this.server+`/api/Cards`;del(t){return this.http.delete(this.host+`/`+t)}}class C{get(){return this.http.get(this.host+`/list/all`)}}",
 			[]string{"{server}/api/Users", "GET {server}/api/Users/", "PUT {server}/api/Users/{param}", "{server}/api/Cards", "DELETE {server}/api/Cards/{param}", "GET {host}/list/all"}},
+		{"a short start in a field", "class A{server=env.API_URL;host=this.server+'/users';me(){return this.http.get(this.host+'/me')}}", []string{"GET {API_URL}/users/me"}},
 		{"typed fields", "const env={apiUrl:'https://api.app.test/v1'};class A{private readonly url: string = `${env.apiUrl}/teams`;constructor(){this.base=env.apiUrl;}\nall(){return http.get(this.url+'/all')}me(){return http.get(this.base+'/me')}}",
 			[]string{"https://api.app.test/v1", "https://api.app.test/v1/teams", "GET https://api.app.test/v1/teams/all", "GET https://api.app.test/v1/me"}},
 		{"absolute", `var a="https://other.test/hook?id=1&x=2",b="wss://live.app.test/socket"`, []string{"https://other.test/hook ?id&x", "wss://live.app.test/socket"}},
