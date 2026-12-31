@@ -1,8 +1,12 @@
 package intel
 
 import (
+	"bytes"
 	"fmt"
+	"maps"
+	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -271,5 +275,33 @@ func TestTop(t *testing.T) {
 	}
 	if got := strings.Join(top.List(), ", "); got != "9 z, 5 a, 5 b" {
 		t.Error(got)
+	}
+}
+
+// The example configuration lists the built-in weights in a comment.
+func TestExampleConfiguration(t *testing.T) {
+	text, err := os.ReadFile("../../configs/orca.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, text, _ = bytes.Cut(text, []byte("\n# How endpoints are scored"))
+	comment := regexp.MustCompile(`(?m)^# ((scoring|notify):| +)`)
+	path := filepath.Join(t.TempDir(), "orca.yaml")
+	if err := os.WriteFile(path, append([]byte("# "), comment.ReplaceAll(text, []byte("$1"))...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Load(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{}
+	for _, w := range Weights {
+		want[w.Name] = w.Points
+	}
+	if !maps.Equal(c.Scoring.Weights, want) {
+		t.Errorf("weights %v, want %v", c.Scoring.Weights, want)
+	}
+	if _, err := NewScorer(c.Scoring); err != nil || len(c.Scoring.Rules) != 1 || c.Notify.URL != "${ORCA_WEBHOOK}" || c.Notify.MinScore != 20 {
+		t.Errorf("%+v %+v %v", c.Scoring.Rules, c.Notify, err)
 	}
 }

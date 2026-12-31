@@ -658,3 +658,24 @@ func TestInternalDetails(t *testing.T) {
 		}
 	}
 }
+
+// A stack trace matches with every line, and is still one thing to check.
+func TestOneLeadPerPage(t *testing.T) {
+	key := func(rule, address, evidence string) string {
+		h, ok := ContentHit(record(t, address).URL, model.ContentMatch{Rule: rule, Evidence: evidence})
+		if !ok {
+			t.Fatalf("no rule %s", rule)
+		}
+		return h.Key
+	}
+	a := key("error-details", "https://a.test/orders/1", "at x (/srv/a.js:1:2)")
+	if b := key("error-details", "https://a.test/orders/2", "at y (/srv/b.js:3:4)"); a != b {
+		t.Errorf("%q and %q", a, b)
+	}
+	if b := key("error-details", "https://a.test/users", "at x (/srv/a.js:1:2)"); a == b {
+		t.Error("two pages share a lead")
+	}
+	if key("cloud-credential", "https://a.test/", "AWS AKIA…1") == key("cloud-credential", "https://a.test/", "AWS AKIA…2") {
+		t.Error("two credentials share a lead")
+	}
+}

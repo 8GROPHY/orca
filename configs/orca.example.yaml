@@ -24,7 +24,8 @@ profiles:
   # Change one field of a built-in profile.
   quick: {depth: 1}
   # expand_hosts and follow_urls limit how many discovered hosts, and links
-  # between hosts, a run opens.
+  # between hosts, a run opens. probe_urls is the same for endpoints that were
+  # found but not opened; 0 turns this off, unless --probe asks for it.
   # New profiles start from "standard".
   gentle:
     tools: [katana]
@@ -40,3 +41,22 @@ programs:
     # Sent to in-scope hosts only. Use ${VAR} for secrets.
     headers:
       X-Bug-Bounty: your-handle
+
+# How endpoints are scored. "orca results top" shows the reasons for a score.
+# The weights here are the built-in ones; name only those that you change. Rules
+# are regular expressions for the address and the parameters.
+# scoring:
+#   weights: {lead_high: 40, lead_medium: 22, lead_low: 8, more_leads: 4,
+#     group_admin: 14, group_payments: 10, group_authentication: 8,
+#     group_management: 8, group_api: 8, group_accounts: 6, group_files: 6,
+#     parameters: 5, write_method: 6, answered: 8, protected: 6,
+#     only_in_code: 8, archive_only: 10, new: 10, static: -20,
+#     same_answer: -25, not_found: -40}
+#   rules:
+#     - {name: beta features, pattern: '/beta/|[?&]preview=', score: 15, tag: beta}
+
+# Where "orca monitor" sends its messages. The address of a webhook is a secret.
+# notify:
+#   url: ${ORCA_WEBHOOK}
+#   format: slack              # slack, discord or json; default: from the address
+#   min_score: 20              # leave out endpoints with a lower score

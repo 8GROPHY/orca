@@ -86,6 +86,11 @@ Exports replace passwords and sensitive parameter values with <code>REDACTED</co
 </tr>
 </table>
 
+- **Endpoints that no page links to.** ORCA reads the scripts, source maps, forms and API descriptions that the crawlers open, and lists what they name, with method and parameters. See [Endpoints in code](#endpoints-in-code).
+- **A place to start.** Every endpoint gets a score with its reasons, and `orca results top` shows the best ones first. See [Where to look first](#where-to-look-first).
+- **What changed.** `orca results diff` compares two runs. `orca monitor` repeats a run every day and sends the changes to Slack, Discord or your own service. See [Watch a program](#watch-a-program).
+- **Scope from the platform's file.** `orca scope import` reads HackerOne and Burp Suite files.
+- **Made for your next tool.** Filtered URL lists, wordlists of the target's own names, and OpenAPI files. See [Use the results elsewhere](#use-the-results-elsewhere).
 - **Follow-up crawling** of new in-scope hosts, and of in-scope links between hosts.
 - **Safe by default.** Private and reserved addresses are refused unless your scope names them.
 - **Only the files you ask for.** `--format` picks TXT, JSON, JSON Lines or CSV. See [Output formats](#output-formats).
@@ -194,7 +199,10 @@ orca scope add --program acme \
 orca scope check --program acme https://api.example.com/v1
 
 orca recon --program acme --input targets.txt --profile standard --tree
+orca results top
 ```
+
+If the program is on a platform that offers its scope as a file, [import it](#import-the-scope).
 
 `--input` takes one host or URL per line. It also reads JSON Lines, a JSON array, and a CSV file with a header, and takes the targets from the field `url`, `host` or `input`. This covers ORCA's own `urls` and `hosts` files in every format. Use `-` for standard input.
 
@@ -207,10 +215,22 @@ Results are `.txt` files unless you choose [another format](#output-formats), fo
 | `example.com` | That host only, on any port |
 | `example.com:8443` | That host and port |
 | `*.example.com` | All subdomains, but not `example.com` itself |
-| `https://example.com/app` | That scheme, host, port and path prefix |
+| `https://example.com/app` | That scheme, host, port, and the path `/app` with everything below it |
+| `https://example.com/app*` | The same, and every path that starts with `/app`, such as `/apple`; for exclusions only |
 | `192.0.2.0/24` | Addresses in the range; also permits private destinations |
 
 ORCA refuses a wildcard over a suffix where anyone can register a name, such as `*.com` or `*.co.uk`.
+
+### Import the scope
+
+```sh
+orca scope import --program acme --dry-run scope.csv     # shows what would change
+orca scope import --program acme scope.csv
+```
+
+ORCA recognizes the CSV file that a program's scope page on HackerOne offers, the JSON project configuration of Burp Suite, which several platforms offer, and a text file with one rule per line. It lists what it skips, such as mobile apps. An exclusion that ORCA's rules cannot express is an error, and then nothing is imported. With `--replace`, the scope becomes exactly what the file says, and `orca scope history` shows every change.
+
+Compare the result with the program's page before you start. A file can be out of date, and instructions in prose are not in it.
 
 ## Use cases
 
@@ -239,11 +259,24 @@ orca recon --input subdomains.txt --add-to-scope --tree
 
 For long lists, `--workers 6` crawls more subdomains at the same time. The limits per host and in total still hold.
 
-**Map a bug bounty program.** Import the program's scope from a file, where a leading `!` excludes a rule, and start gently:
+**Map a bug bounty program.** Import its scope and start gently:
 
 ```sh
-orca scope add --program acme --file scope.txt
+orca scope import --program acme scope.csv
 orca recon --program acme --input targets.txt --profile quick --rate 2 --tree
+```
+
+**See what is behind a single-page app.** Its pages are empty until scripts run, but the scripts name the API. `--probe` also opens what they name:
+
+```sh
+orca recon --program acme --target https://app.example.com/ --probe
+orca results top --tag only-in-code
+```
+
+**Hear about new endpoints:**
+
+```sh
+orca monitor --program acme --every 24h
 ```
 
 **Look only at web archives.** URLFinder asks third-party archives and never contacts the target:
@@ -255,8 +288,8 @@ orca recon --target example.com --include-subdomains --tools urlfinder
 **Collect JavaScript files, or URLs with parameters, for manual review:**
 
 ```sh
-orca results export --run RUN_ID --javascript --output-dir ./javascript
-orca results export --run RUN_ID --parameterized --format txt,csv --output-dir ./parameters
+orca results urls --javascript > scripts.txt
+orca results urls --parameterized > parameters.txt
 ```
 
 **Get a report of what to check first,** with graphs, as one HTML file:
@@ -285,8 +318,15 @@ orca recon --program acme --input targets.txt --json | jq -r .output
 |---|---|
 | `orca recon` | Discover URLs and endpoints of authorized targets |
 | `orca program create`, `list` | Manage programs |
-| `orca scope add`, `remove`, `list`, `check` | Manage and test a program's scope |
-| `orca jobs list`, `status`, `resume`, `cancel` | Inspect and control runs |
+| `orca scope import` | Read a program's scope from a HackerOne, Burp Suite or text file |
+| `orca scope add`, `remove`, `list`, `check`, `history` | Manage and test a program's scope |
+| `orca monitor` | Repeat a program's run, now or on a schedule, and report what changed |
+| `orca jobs list`, `status`, `resume`, `cancel`, `delete` | Inspect and control runs |
+| `orca results top` | Print the endpoints to look at first, with the reasons |
+| `orca results diff` | Compare two runs of a program |
+| `orca results urls` | Print a run's URLs, filtered |
+| `orca results routes` | Print the endpoints that code, forms and API descriptions name |
+| `orca results wordlist`, `openapi` | Print a wordlist or an OpenAPI file for other tools |
 | `orca results tree` | Print a run's URL tree |
 | `orca results export` | Write a run's results again, in other formats or filtered |
 | `orca audit` | Show the audit log: scope changes, runs, and how many requests were refused and why |
@@ -305,6 +345,7 @@ Main options of `orca recon`:
 | `--profile` | `quick`, `standard`, `deep` or your own |
 | `--tools` | Comma-separated list of `katana`, `gospider`, `urlfinder` |
 | `--depth`, `--rate`, `--timeout`, `--workers` | Crawl depth, requests per second per host, time limit per tool run, parallel tool runs |
+| `--probe` | Also send one GET request to each endpoint that was found but not opened, see [Endpoints in code](#endpoints-in-code) |
 | `--headless` | Let Katana drive an installed Chrome |
 | `--format` | Result file formats: `txt` (default), `json`, `jsonl`, `csv`, or several as in `txt,json`; see [Output formats](#output-formats) |
 | `--tree`, `--output-layout` | Tree or flat results |
@@ -326,7 +367,85 @@ orca jobs resume RUN_ID
 
 Finished work is not repeated. The results go to the same folder, in the same layout and formats and with the same report. Options that you add, such as `--format json`, replace those of the run. Only `--include-secrets` has to be given again. The request budget per host covers the whole run, so resuming does not refill it. Only the requests of crawlers that ran when ORCA was killed are not counted.
 
-## Results
+## Work with the results
+
+ORCA keeps every run in its database. The commands below use the latest run unless you name another with `--run RUN_ID`, or a program with `--program NAME`.
+
+### Where to look first
+
+```
+$ orca results top --limit 2
+ 70  http://shop.test:3000/rest/admin/application-version
+     +22 Administration interface
+     +14 belongs to the group Admin
+     +10 no earlier run saw it
+     +8 belongs to the group API
+     +8 answered with 200
+     +8 only scripts or API descriptions name it
+ 68  http://shop.test:3000/rest/admin/application-configuration
+     …
+```
+
+A score is the sum of its reasons, between 0 and 100. It counts the patterns that an endpoint matches, its group, its parameters, what it answered, and whether an earlier run saw it. Images, pages that do not exist, and pages that look like many others lose points. **A score says where to start, not what is vulnerable.**
+
+You can change every weight and add your own rules in the [configuration](#configuration). The scores of earlier runs follow at once, because ORCA computes them when you ask.
+
+### Endpoints in code
+
+ORCA reads the pages and scripts that Katana and GoSpider open, without requesting them again. It takes endpoints from:
+
+- JavaScript, also when an address is put together from parts, as in `API_URL + "/users/" + id`
+- source maps, which hold the original code. ORCA opens the ones that scripts name
+- forms, with the names of their fields
+- OpenAPI and Swagger descriptions, and GraphQL operations
+
+```
+$ orca results routes --match '^(POST|DELETE)'
+METHOD  ADDRESS                                    PARAMETERS                        SOURCE      NAMED IN
+DELETE  {hostServer}/api/Cards/{param}                                               javascript  http://shop.test:3000/main.js :6550
+POST    {hostServer}/rest/2fa/setup                initialToken password setupToken  javascript  http://shop.test:3000/main.js :6506
+POST    {hostServer}/rest/basket/{param}/checkout  couponData orderDetails           javascript  http://shop.test:3000/main.js :3518
+…
+```
+
+This is from a run against [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/) on a local machine, like the example above. A name in braces is a part that is only known while the code runs. Complete addresses that are in scope also become URLs of the run.
+
+ORCA does not send the requests that code names. With `--probe`, or the profile `deep`, it opens each endpoint that was found but not opened **once, with GET**. It leaves out endpoints that code uses with other methods, images, links that contain a credential, and names that suggest a change, such as `logout`, `delete` or `saveUser`. If the start of an address is unknown, ORCA tries it on the site itself and lists it only when the answer differs from that for an address that cannot exist.
+
+### Compare runs
+
+```sh
+orca results diff                                 # the latest run and the one before it
+orca results diff --program acme --min-score 30   # only what is worth a look
+orca results diff --list new > new-endpoints.txt  # for other tools
+```
+
+This shows new hosts and endpoints, endpoints with another status or a new lead, scripts with other content, and addresses that are new in code. What was not found again is not necessarily gone, so ORCA says it like that, and it adds a note if the two runs used different settings.
+
+### Watch a program
+
+```sh
+orca recon --program acme --input targets.txt --tree    # choose targets and settings once
+orca monitor --program acme --every 24h                 # then repeat the run and compare
+```
+
+`orca monitor` uses the scope that applies at the time, so a change takes effect with the next run. With `--once` it does one round and ends, for cron or the Windows Task Scheduler. `--keep 10` deletes older runs from the database, but never what ORCA knows about which URLs are new.
+
+To get a message when something changed, add a webhook to the [configuration](#configuration) and test it with `orca monitor --test-notification`. ORCA sends the new and changed endpoints with secrets removed, and nothing when nothing changed.
+
+### Use the results elsewhere
+
+```sh
+orca results urls --status 401,403                         # what is there but closed
+orca results urls --group admin,api --min-score 30         # one URL per line
+orca results urls --param redirect_uri --include-secrets   # complete values, for another tool
+orca results wordlist --kind params > params.txt           # also: words, paths
+orca results openapi --host api.example.com > api.json     # to import into a proxy or an API client
+```
+
+`urls`, `top`, `wordlist`, `openapi` and `export` take the same filters: `--host`, `--domain`, `--group`, `--status`, `--tag`, `--param`, `--match`, `--tool`, `--min-score`, `--new`, `--javascript` and `--parameterized`. If you give several, all of them have to match.
+
+## Result files
 
 With `--tree` and the default `.txt` format:
 
@@ -338,6 +457,8 @@ results/<program>/<run>/
 ├── _all/                  the whole run
 │   ├── urls.txt
 │   ├── urls.tree.txt      the URLs as a tree
+│   ├── priority.txt       the endpoints with a score, the best first
+│   ├── routes.txt         the endpoints that code names
 │   ├── javascript.txt
 │   └── parameterized.txt
 └── example.com/
@@ -379,10 +500,10 @@ orca recon --target example.com --format txt,json   # both
 
 | Value | Good for | Result files | Files about the run |
 |---|---|---|---|
-| `txt` | Reading, and passing URLs to other tools | `urls.txt`, `urls.tree.txt`, `javascript.txt`, `parameterized.txt`, and `by-tool/` with `--tree` | `summary.txt`, `hosts.txt`, `out-of-scope.txt` |
-| `json` | Scripts that load a whole file | `urls.json`, `urls.tree.json`, `endpoints.json` | `manifest.json`, `summary.json`, `hosts.json`, `out-of-scope.json` |
-| `jsonl` | Large results, one JSON record per line | `urls.jsonl`, `endpoints.jsonl` | `hosts.jsonl`, `out-of-scope.jsonl` |
-| `csv` | Spreadsheets | `urls.csv` | `hosts.csv`, `out-of-scope.csv` |
+| `txt` | Reading, and passing URLs to other tools | `urls.txt`, `urls.tree.txt`, `priority.txt`, `routes.txt`, `javascript.txt`, `parameterized.txt`, and `by-tool/` with `--tree` | `summary.txt`, `hosts.txt`, `out-of-scope.txt` |
+| `json` | Scripts that load a whole file | `urls.json`, `urls.tree.json`, `endpoints.json`, `routes.json` | `manifest.json`, `summary.json`, `hosts.json`, `out-of-scope.json` |
+| `jsonl` | Large results, one JSON record per line | `urls.jsonl`, `endpoints.jsonl`, `routes.jsonl` | `hosts.jsonl`, `out-of-scope.jsonl` |
+| `csv` | Spreadsheets | `urls.csv`, `endpoints.csv`, `routes.csv` | `hosts.csv`, `out-of-scope.csv` |
 
 `--report` adds [one more file](#security-report). Otherwise, the only other file is `.orca-run`, a small marker in every run's folder. ORCA uses it to recognize its own results, so that it never replaces anything else.
 
@@ -445,7 +566,7 @@ One entry of `urls.json`, spread over several lines here:
 }
 ```
 
-`urls.jsonl` has the same records, one per line. In both, `observed` holds the status codes ORCA saw itself. A URL without it was found but not requested.
+`urls.jsonl` has the same records, one per line. In both, `observed` holds the status codes ORCA saw itself. A URL without it was found but not requested. `endpoints` has one entry per address without its query, with the score, the reasons, the parameters and the methods.
 
 **Another format later, without crawling again.** Every run stays in ORCA's database:
 
@@ -463,7 +584,7 @@ ORCA does not overwrite finished results. To replace them, add `--force`; the fo
 orca recon --input subdomains.txt --tree --format json
 ```
 
-This writes `urls.json`, `urls.tree.json` and `endpoints.json` for the whole run, for every registered domain and for every host. The URL tree itself is `urls.tree.txt` or `urls.tree.json`; `jsonl` and `csv` have no tree file. `orca results tree --run RUN_ID` prints the tree of any run, whatever its formats.
+This writes `urls.json`, `urls.tree.json` and `endpoints.json` for the whole run, for every registered domain and for every host. `routes` exists once, for the whole run. The URL tree itself is `urls.tree.txt` or `urls.tree.json`; `jsonl` and `csv` have no tree file. `orca results tree --run RUN_ID` prints the tree of any run, whatever its formats.
 
 ### Mistakes ORCA catches
 
@@ -489,9 +610,9 @@ orca results export --run RUN_ID --report --output-dir ./report  # for an earlie
 ```
 
 <div align="center">
-<img src="docs/assets/report.png" width="820" alt="Top of an ORCA security report: 15 high, 29 medium and 25 low priority leads on 73 endpoints and 5 hosts, 19 internal details, a bar chart of endpoints by group, and a bar chart of leads by pattern.">
+<img src="docs/assets/report.png" width="820" alt="Top of an ORCA security report of OWASP Juice Shop: 4 high, 17 medium and 10 low priority leads on 162 endpoints of one host, 8 internal details, a bar chart of endpoints by group, and a bar chart of leads by pattern.">
 <br>
-<sub>A real report of a made-up shop on a local test server.</sub>
+<sub>A real report of OWASP Juice Shop, a shop made for practice, on a local machine.</sub>
 </div>
 
 > [!NOTE]
@@ -501,8 +622,10 @@ The report has:
 
 - **Graphs:** endpoints by group, leads by pattern and by host, how the endpoints answered, and which host has which kind of endpoint.
 - **Leads** by priority, each with the reason, the way to check it, and the status codes that ORCA saw. The HTML report can filter them.
+- **Look at these first:** the endpoints with the highest [scores](#where-to-look-first) and the reasons.
 - **Internal details:** the values that pages and scripts give away about the systems behind the website, each with the page and line. See [Internal details](#internal-details).
 - **Endpoints by group:** Authentication, Admin, Management, API, User accounts, Payments and orders, Files and transfers, Sensitive files, JavaScript, Static files and Other. An endpoint can be in several groups. Groups follow from the words in a URL, so they are a guess.
+- **Endpoints named in code:** what scripts, source maps, forms and API descriptions name, with method and parameters.
 - **Coverage:** what ORCA did not request, could not read or did not crawl.
 - **Patterns:** ORCA applies them itself. The report also has the `grep` commands to repeat the search in `urls.txt` or in pages that you saved.
 
@@ -541,7 +664,7 @@ Placeholders and well-known examples are dropped. A match does not mean that the
 
 ### Internal details
 
-With `--report`, ORCA takes these values out of the pages and scripts that the crawlers open:
+ORCA takes these values out of the pages and scripts that the crawlers open:
 
 | Kind | Examples |
 |---|---|
@@ -556,9 +679,9 @@ ORCA only records these values. It does not contact a host because a page names 
 
 ### What it reads, stores and shows
 
-- With `--report`, ORCA also looks for leaks in the pages and scripts that Katana and GoSpider open. **It sends no extra requests for this.** Of a match, it stores the pattern, the line and a short extract, with credentials shortened as in `AKIA…ZAM2`. It never stores the page or a complete credential from it. Of personal data and comments, it stores only the name of the field or the word that matched.
-- A run that was started without `--report` did not read any content. A report of such a run covers its URLs only, and says so.
-- ORCA reads the first 4 MiB of a response. It cannot read content that is compressed with Brotli or Zstandard, which mainly happens with `--headless`. The report counts such responses.
+- ORCA looks for leaks in the pages and scripts that Katana and GoSpider open, and in the source maps that it opens itself. **Looking for leaks sends no requests.** Of a match, it stores the pattern, the line and a short extract, with credentials shortened as in `AKIA…ZAM2`. It never stores the page or a complete credential from it. Of personal data and comments, it stores only the name of the field or the word that matched.
+- ORCA reads the content in every run, so you can ask for the report later. Runs of ORCA 0.1 without `--report` did not read any; their report covers the URLs only, and says so.
+- ORCA reads the first 4 MiB of a response, and 32 MiB of a source map. It cannot read content that is compressed with Brotli or Zstandard, which mainly happens with `--headless`. The report counts such responses.
 - URLs that only a web archive or a link named were never requested, so nothing is known about their content.
 - Credentials, and personal data in parameters such as `email`, are replaced by `REDACTED` or shortened. `--include-secrets` shows parameter values in full, but never a credential found in a page. Read a report once more before you share it.
 
@@ -573,11 +696,11 @@ Configuration is optional. Copy [configs/orca.example.yaml](configs/orca.example
 | `ORCA_PROFILE`, `ORCA_WORKERS`, `ORCA_LOG_LEVEL` | Default profile, parallel tool runs, log level |
 | `ORCA_OUTPUT_DIR`, `ORCA_OUTPUT_LAYOUT` | Results directory and layout |
 
-| Profile | Depth | Requests/s per host | Request budget per host | Time limit per tool run |
-|---|---|---|---|---|
-| `quick` | 2 | 5 | 500 | 5 min |
-| `standard` | 3 | 10 | 5,000 | 20 min |
-| `deep` | 5 | 10 | 50,000 | 90 min |
+| Profile | Depth | Requests/s per host | Request budget per host | Time limit per tool run | Endpoints opened as with `--probe` |
+|---|---|---|---|---|---|
+| `quick` | 2 | 5 | 500 | 5 min | None |
+| `standard` | 3 | 10 | 5,000 | 20 min | None |
+| `deep` | 5 | 10 | 50,000 | 90 min | 2,000 |
 
 A program can set ceilings that no profile or option exceeds, and headers that some programs require. Keep secrets out of the file with `${VARIABLE}`:
 
@@ -588,6 +711,19 @@ programs:
     headers:
       X-Bug-Bounty: your-handle
       Authorization: Bearer ${ACME_TOKEN}
+```
+
+Change how endpoints are scored, and where `orca monitor` sends its messages:
+
+```yaml
+scoring:
+  weights: {group_payments: 25, new: 20}      # the example configuration lists all of them
+  rules:
+    - {name: beta features, pattern: '/beta/|[?&]preview=', score: 15, tag: beta}
+
+notify:
+  url: ${ORCA_WEBHOOK}      # a webhook of Slack or Discord, or an address of your own that takes JSON
+  min_score: 20             # leave out new and changed endpoints with a lower score
 ```
 
 ## Build from source
@@ -627,7 +763,7 @@ cmd/orca/       program entry point
 configs/        example configuration
 docs/SPEC.md    architecture and design
 docs/assets/    README artwork and the scripts that draw it
-internal/       scope engine, proxy, tool adapters, job engine, storage, analysis, reports, exports, CLI
+internal/       scope engine, proxy, tool adapters, job engine, storage, code reader, scoring, comparison, reports, exports, CLI
 scripts/        maintenance scripts
 ```
 
@@ -636,16 +772,18 @@ scripts/        maintenance scripts
 | Stage | What it brings | Status |
 |---|---|---|
 | **Standalone engine** | Scope proxy, three crawlers, one dataset, tree-shaped exports | **Built** |
+| **Endpoint intelligence** | [Security report](#security-report), [endpoints in code](#endpoints-in-code), [explained scores](#where-to-look-first) | **Built** |
+| **History** | [Run comparison](#compare-runs), [monitoring with alerts](#watch-a-program), scope import and history | **Built** |
 | Distributed workers | One coordinator, many machines | Designed |
-| Endpoint intelligence | Endpoint groups and leads in the [security report](#security-report) are built. JavaScript analysis and explained scoring are not | Started |
-| History | Run comparison and schedules | Designed |
 | Hardening | OS-level sandbox and published benchmarks | Planned |
 
 The full design is in [docs/SPEC.md](docs/SPEC.md).
 
 ## Limitations
 
-- ORCA runs on one machine. Distributed workers, endpoint scoring, run comparison and scheduling are designed in [docs/SPEC.md](docs/SPEC.md) and **not built yet**.
+- ORCA runs on one machine. Distributed workers are designed in [docs/SPEC.md](docs/SPEC.md) and **not built yet**.
+- ORCA reads JavaScript, it does not run it. It misses addresses that code computes in ways it does not follow, and some text that looks like an address is none.
+- `orca monitor --every` works while it runs. Start it with your system's service manager, or use `--once` with cron or the Windows Task Scheduler, if it has to survive a restart.
 - The security report matches patterns. It misses leaks that no pattern describes, and some matches are harmless.
 - The crawlers are not sandboxed by the operating system. ORCA gives them its proxy as their only route, but a tool that ignored its settings could connect directly.
 - URLFinder's own archive queries are not limited by path rules, rate limits or headers. Its results are scope-checked.

@@ -207,7 +207,7 @@ func ContentHit(u urlx.URL, m model.ContentMatch) (Hit, bool) {
 	}
 	h := Hit{Rule: r, Target: u.Normalized, Key: u.Host + " " + m.Evidence, Evidence: m.Evidence}
 	if r.everyPage {
-		h.Key = template(u.Origin()+u.Path) + " " + m.Evidence
+		h.Key = template(u.Origin() + u.Path) // every line of a stack trace matches
 	}
 	return h, true
 }

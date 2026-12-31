@@ -2,7 +2,7 @@
 
 ORCA is one Go binary that runs Katana, GoSpider and URLFinder inside a scope-enforcing sandbox, stores every discovery once with full provenance, and exports the result as a flat or tree-shaped dataset. Phase 1 needs one machine and no services. Phase 2 adds remote workers behind the same task model.
 
-Status: Phases 0 and 1 are done, and the security report (section 13) is the first part of Phase 3. Items marked **[P1]** are implemented; **[P2]** to **[P5]** are designed here and not built.
+Status: Phases 0, 1, 3 and 4 are done. Items marked **[P1]**, **[P3]** and **[P4]** are implemented; **[P2]** and **[P5]** are designed here and not built.
 
 ## 1. Requirements analysis
 
@@ -60,7 +60,8 @@ Libraries: `cobra` (CLI), `yaml` (config), `x/net` (Public Suffix List, IDNA), `
     v
  stdout lines -> parse -> normalize -> *scope -> batch -> store (dedup by key)
                                                              |
-                                 wave done: new in-scope hosts -> *new tasks
+                    wave done: new in-scope hosts, links -> *new tasks
+                               source maps, probes       -> *ORCA's own tasks
                                                              |
                                                           exporter
 ```
@@ -81,11 +82,16 @@ Distributed mode **[P2]** splits this at the task boundary. The coordinator owns
 | `internal/engine` | Job lifecycle, worker pool, retries, host expansion |
 | `internal/store` | Storage interface and SQLite implementation |
 | `internal/analyze` | Endpoint groups, and the patterns of the security report for URLs and content |
+| `internal/mine` | Reads endpoints from scripts, source maps, forms, API descriptions and GraphQL operations (section 13) |
+| `internal/intel` | Puts together what a run knows about each endpoint, and scores it (section 14) |
+| `internal/diff` | Compares two runs (section 15) |
+| `internal/notify` | Webhook messages for Slack, Discord or a service of your own |
+| `internal/scopefile` | Translates scope files of HackerOne and Burp Suite into rules |
 | `internal/report` | The security report: totals, leads, and the HTML, Markdown, JSON and CSV writers |
 | `internal/export` | Flat and tree layouts, formats, path trees |
 | `internal/model` | Shared types with no dependencies |
 
-Dependencies point one way: `cli` to `engine` and `export`, those to the `store` interface, everything to `model`. SQL exists only in `internal/store`.
+Dependencies point one way: `cli` to `engine`, `export` and `diff`, those to `intel` and the `store` interface, everything to `model`. SQL exists only in `internal/store`.
 
 ## 4. Data model
 
@@ -99,13 +105,16 @@ Dependencies point one way: `cli` to `engine` and `export`, those to the `store`
 | ReconTask | job + tool + seed | State, attempts, timestamps, statistics, error |
 | URLRecord | program + normalized URL | Parsed components, first and last seen |
 | DiscoveryEvent | job + URL + tool + source + original URL | Provenance, including parent URL |
-| Observation | job + URL + method + status | Only from real responses. Says how much of the content was read for the report |
+| Observation | job + URL + method + status | Only from real responses. Has the title and a hash of the content, and says how much of it was read |
+| Route | job + page + source + method + target | An endpoint that code or a description names, with its parameters, file and line. Not a URL when a part of it is unknown |
 | ContentMatch | job + URL + rule + evidence | Line, count and a short extract. Never the content or a complete credential |
 | OutOfScope | job + URL + tool | Informational; never scheduled |
 | AuditEvent | sequence | Scope changes, job transitions, blocked requests |
 | Worker **[P2]** | | Not created in Phase 1 |
 
-Endpoints are derived at export time by grouping on scheme, host, port and path. Their groups and leads (section 13) are derived too, so better URL patterns also apply to old runs. They become a stored entity when something needs to be attached to them, such as a review status **[P3]**.
+Endpoints are derived when they are needed by grouping on scheme, host, port and path. Their groups, leads and scores are derived too, so better URL patterns and other weights also apply to old runs. They become a stored entity when something needs to be attached to them, such as a review status.
+
+`orca jobs delete` and `orca monitor --keep` remove a run with everything that belongs to it alone. URL records stay, so ORCA still knows when the program first had a URL. Migrations run when a newer ORCA opens the database; an older one refuses a schema that it does not know. Version 0.2 uses schema version 5.
 
 ## 5. URL normalization and deduplication
 
@@ -123,8 +132,8 @@ Deliberately **not** done: reordering or removing query parameters, resolving `.
 |---|---|
 | 1 Exact | Unique original URL per tool in `discoveries` **[P1]** |
 | 2 Normalized | Unique program + normalized URL **[P1]** |
-| 3 Endpoint | Group by scheme, host, port and path **[P1]**; path templates such as `/users/{id}` **[P3]** |
-| 4 Parameters | Parameter names listed per endpoint **[P1]**; pattern grouping **[P3]** |
+| 3 Endpoint | Group by scheme, host, port and path **[P1]**; path templates such as `/users/{id}` for leads and the OpenAPI export **[P3]** |
+| 4 Parameters | Parameter names listed per endpoint **[P1]**, with those that code names **[P3]** |
 | 5 Cross-tool | Tool set per URL, computed from provenance **[P1]** |
 
 Grouping never deletes a variant.
@@ -139,11 +148,14 @@ Grouping never deletes a variant.
 | `example.com:8443` | That host and port |
 | `*.example.com` | Any depth of subdomain, not the apex |
 | `https://example.com/app` | That scheme, host, port and path prefix on a segment boundary |
+| `https://example.com/app*` | Exclusions only: also paths such as `/apple` that continue without a slash |
 | `192.0.2.0/24` | IP-literal hosts in the range, and permission to connect to those addresses |
 
 A wildcard over a public suffix that a registry sells names under, such as `*.co.uk`, is refused when it is added: nobody can authorize it.
 
 Exclusions always win, and nothing is in scope by default. Path ambiguity is resolved against the researcher: an exclusion matches if **any** reading of the path matches (raw, decoded, dot-segments resolved, any case), an inclusion only if **every** reading does. Path exclusions ignore the scheme.
+
+`orca scope import` translates the files of platforms into these rules **[P4]**. Translation errs on the side of less: an inclusion that has no exact equivalent becomes a narrower rule or is skipped with a reason, and an exclusion that has none is an error, so nothing is imported. A property test compares the rules from Burp Suite files with the original regular expressions and fails if a rule allows a URL that the file does not.
 
 ### Why tool flags are not enough
 
@@ -164,7 +176,8 @@ Every active tool runs with its proxy flag and the proxy environment variables p
 4. Applies the global and per-host rate limits and the per-host request budget, shared by all tasks in the run. Requests from before an interruption count towards the budget when a run is resumed; only those of tasks that ran when ORCA was killed are unknown.
 5. Adds program headers, such as a required bug bounty header, so they never appear in process arguments.
 6. Records method, status and content type of the real response.
-7. When the run writes a security report, keeps a copy of the first 4 MiB of each body while it passes it on, and searches it (section 13). This causes no extra request.
+7. Keeps a copy of the first 4 MiB of each body (32 MiB of a source map) while it passes it on, and reads it (section 13). This causes no extra request.
+8. Keeps a crawler from getting lost. Single-page apps answer every address with the same page, and a relative link on it leads to ever longer addresses. A path that repeats the same one to three segments four times in a row is refused before it costs budget. A tool gets the same page under at most five addresses; further copies reach it without content, and so without links. Copies are recognized by a hash that leaves out the address and random values. ORCA itself still reads and records every answer.
 
 Refused requests are dropped, counted and audited (`orca audit`). The connection is closed without an answer, so a tool cannot report an ORCA error page as the target's response.
 
@@ -237,6 +250,7 @@ task: queued -> running -> completed
 - Ctrl-C stops the tools, saves what they produced and pauses the job.
 - Hosts are expanded in waves. When all tasks finish, new in-scope hosts are ranked (seen by an active crawler first, then by number of tools, then by name) and the first N are scheduled. This keeps selection independent of timing.
 - Links between hosts are opened after that. A crawl stays on one host, so an in-scope link it finds to another host may never be opened by that host's own crawl. ORCA schedules such links once no new hosts remain, sorted by host and URL, up to `follow_urls` and at most 5 parameter variants per endpoint. Static files are skipped. The proxy answers pages the run already opened with an empty response, so they are not requested again.
+- ORCA then opens some addresses itself, through the same proxy code, scope, limits and budget as the crawlers: the source maps that scripts name (when the profile reads JavaScript, up to 300 per run), and with `--probe` or `probe_urls` the endpoints that were found but not opened, the best patterns first (section 13). These tasks belong to the tool `orca`. ORCA leaves a host alone after five requests in a row without an answer.
 - If no archive answers, the URLFinder task fails and is retried, and the run ends as partially completed. If only some archives fail, the task completes with a warning.
 
 ## 9. Profiles
@@ -253,13 +267,14 @@ task: queued -> running -> completed
 | JavaScript parsing | off | on | on |
 | Hosts expanded | 2 | 10 | 50 |
 | Links between hosts opened | 20 | 200 | 2000 |
+| Endpoints probed | 0 | 0 | 2000 |
 | Retries | 1 | 2 | 2 |
 
-These are conservative starting values, not benchmarked optima. Continuous recon is a schedule on top of a profile **[P4]**. Program settings in the config file act as ceilings that no profile or flag can raise.
+These are conservative starting values, not benchmarked optima. Continuous recon is a schedule on top of a run, see section 15. Program settings in the config file act as ceilings that no profile or flag can raise.
 
 ## 10. Configuration
 
-Precedence, lowest to highest: built-in defaults, config file, `ORCA_*` environment variables, command-line flags. Program ceilings are applied last. Unknown keys are errors. Header values may reference `${ENV_VAR}`, so secrets stay out of the file.
+Precedence, lowest to highest: built-in defaults, config file, `ORCA_*` environment variables, command-line flags. Program ceilings are applied last. Unknown keys are errors. Header values and the address of the webhook may reference `${ENV_VAR}`, so secrets stay out of the file.
 
 ## 11. CLI
 
@@ -267,13 +282,17 @@ Precedence, lowest to highest: built-in defaults, config file, `ORCA_*` environm
 |---|---|
 | `orca program create NAME`, `list` | Manage programs **[P1]** |
 | `orca scope add --program P --include R --exclude R`, `remove`, `list`, `check URL` | Manage and test scope **[P1]** |
+| `orca scope import FILE`, `history` | Import scope files and show changes **[P4]** |
 | `orca recon` | Run reconnaissance **[P1]** |
 | `orca jobs list`, `status`, `cancel`, `resume` | Manage runs **[P1]** |
 | `orca results export`, `tree` | Regenerate output from storage **[P1]** |
+| `orca results urls`, `top`, `routes`, `wordlist`, `openapi` | Search a run and convert it for other tools **[P3]** |
+| `orca results diff` | Compare two runs **[P4]** |
+| `orca monitor` | Repeat runs and report changes **[P4]** |
+| `orca jobs delete` | Remove runs from the database **[P4]** |
 | `orca audit` | Show the audit log **[P1]** |
 | `orca doctor`, `version` | Check tools and environment **[P1]** |
 | `orca coordinator start`, `worker start`, `workers list` | **[P2]** |
-| `orca results diff` | **[P4]** |
 
 Every command accepts `--json`, which prints its own output as JSON. Result files are chosen with `--format` (section 12), and the security report with `--report` and `--report-format` (section 13). Exit codes: 0 success, 1 failure, 2 usage or configuration error, 3 partially completed, 4 target refused by scope, 130 interrupted.
 
@@ -295,10 +314,12 @@ results/<program>/<run>/
 
 | `--format` | Result files | Files about the run |
 |---|---|---|
-| `txt` (default) | `urls.txt` `urls.tree.txt` `javascript.txt` `parameterized.txt` `by-tool/` | `summary.txt` `hosts.txt` `out-of-scope.txt` |
-| `json` | `urls.json` `urls.tree.json` `endpoints.json` | `manifest.json` `summary.json` `hosts.json` `out-of-scope.json` |
-| `jsonl` | `urls.jsonl` `endpoints.jsonl` | `hosts.jsonl` `out-of-scope.jsonl` |
-| `csv` | `urls.csv` | `hosts.csv` `out-of-scope.csv` |
+| `txt` (default) | `urls.txt` `urls.tree.txt` `priority.txt` `routes.txt` `javascript.txt` `parameterized.txt` `by-tool/` | `summary.txt` `hosts.txt` `out-of-scope.txt` |
+| `json` | `urls.json` `urls.tree.json` `endpoints.json` `routes.json` | `manifest.json` `summary.json` `hosts.json` `out-of-scope.json` |
+| `jsonl` | `urls.jsonl` `endpoints.jsonl` `routes.jsonl` | `hosts.jsonl` `out-of-scope.jsonl` |
+| `csv` | `urls.csv` `endpoints.csv` `routes.csv` | `hosts.csv` `out-of-scope.csv` |
+
+The `routes` files exist once per run, because most routes have no host of their own: beside the run's `urls` files.
 
 - **Only what was asked for:** every file has the extension of a selected format. The exceptions are the security report, which has its own option, and `.orca-run`, a marker with the run ID and state. It lets ORCA recognize its own directories.
 - **Accounted for:** the `hosts` file has one entry for every target host, with its outcome, the reason if it was not crawled, and its number of URLs.
@@ -310,15 +331,29 @@ results/<program>/<run>/
 - **Safe to open:** a CSV cell that a spreadsheet would run as a formula gets a leading apostrophe. URLs never start like one, so they are unchanged.
 - **Redacted:** passwords in URLs and values of sensitive parameters are replaced by `REDACTED` unless `--include-secrets` is given.
 
-## 13. Security report
+## 13. Reading content and the security report
 
-`--report` writes an analysis of a run beside its results. Nothing is analyzed or written without it.
+ORCA reads what the crawlers receive, in every run. `--report` writes an analysis of a run beside its results.
 
 ```
-responses -> scope proxy --copy--> content patterns -> content_matches
-                                                             |
-URLs of the run (store order) -> groups, URL patterns ---> endpoints -> leads -> html, md, json, csv
+responses -> scope proxy --copy--> content patterns ----> content_matches --+
+                              |                                             |
+                              +--> scripts, maps, forms -> routes ----------+
+                                                             |              |
+                                              *scope -> URLs of the run --> endpoints -> scores, leads -> html, md, json, csv
 ```
+
+### Endpoints in code
+
+- **A reader, not a browser.** `internal/mine` splits JavaScript into tokens and looks at strings, templates and sums near calls such as `fetch`, `axios.post` or `xhr.open`. It never runs code. It reads about 20 MB per second and core, stays fast for scripts that are made to slow it down, and the same input always gives the same result.
+- **Names.** Constants such as `API_URL = "/api/v1"` and the fields of classes are followed. A part whose value the code does not show stays as a name in braces: `{API_URL}/users/{id}`. Such a route is listed and never treated as a URL.
+- **Source maps** are read file by file, so a route or a lead has the name and line of the original file.
+- **Scripts of another host**, such as a CDN, talk to the site that runs them. Relative addresses in them are resolved against the page that includes the script.
+- **Scope.** An address in code is checked like every discovery. What is out of scope is recorded and never requested.
+- **Probing (`--probe`) sends one GET request per endpoint.** It leaves out endpoints that code uses with other methods, static files, links with a credential, and names that suggest a change, such as `logout` or `deleteUser`.
+- **Addresses without a known start.** For `{API_URL}/users`, probing uses the value that another script of the same site gives the name, or else the site itself. ORCA also requests a random name in the same folder, once. The endpoint becomes a result only if its answer differs from the answer to that name and is not 404 or 410. What does not exist is thus never listed.
+
+### Report
 
 | Term | Meaning |
 |---|---|
@@ -334,13 +369,39 @@ Decisions:
 - **Useful patterns, few false ones.** 63 rules and 11 groups that a researcher would check, not every possible name. Credentials count only when their format is known, or when a random value is assigned to a telling name. In 41,000 files of public JavaScript packages, no rule about the credentials of a service matched. The words of the registered domain are ignored, so `payments.example` does not make every URL a payment.
 - **Repeatable.** Patterns use only syntax that Go and `grep -E` read the same way. The report prints the `grep` command of every rule, and a test compares both.
 - **Seen, not assumed.** Leads show the status codes of real responses. Pages that answered only with 404 or 410 drop to low priority, unless the match is a credential. A coverage section lists what was not requested, not readable or not crawled.
-- **Content without extra requests.** The proxy already terminates TLS for the scope check, so it can search what the crawlers receive. One pass finds the fixed texts of all rules, and a pattern runs only near its own, in parts of a few KiB. This keeps the search at tens of megabytes per second and core, also for pages that are made to slow it down. gzip and deflate are decoded; Brotli and Zstandard are counted as unreadable.
+- **Content without extra requests.** The proxy already terminates TLS for the scope check, so ORCA can search what the crawlers receive. One pass finds the fixed texts of all rules, and a pattern runs only near its own, in parts of a few KiB. This keeps the search at tens of megabytes per second and core, also for pages that are made to slow it down. gzip and deflate are decoded; Brotli and Zstandard are counted as unreadable.
 - **Internal details are recorded, never requested.** The values of these rules are also listed together, once each, with the page and line. They do not become discoveries, so no crawl can start from them. Test hosts count only when they share the registered domain of the page. Names that end like internal hosts are common in scripts (`e.private`, `this.state.local`), so a name without a scheme needs more evidence, such as a port, a setting name or a string of its own.
-- **Nothing to steal.** Credentials are shortened before they are stored, and URLs are redacted like all exports. The report also hides personal data in parameters. The rules about personal data and comments store the name of the field or the word that matched, never the value. Text from websites is escaped for each format, including spreadsheet formulas. The HTML page has a content security policy that allows no requests and only its own script.
+- **Nothing to steal.** Credentials are shortened before they are stored, and URLs are redacted like all exports. The report also hides personal data in parameters. Of the content itself, only the title and a hash are kept. The rules about personal data and comments store the name of the field or the word that matched, never the value. Text from websites is escaped for each format, including spreadsheet formulas. The HTML page has a content security policy that allows no requests and only its own script.
 - **Same rules as other output.** Deterministic, atomic, and in bounded memory: endpoints are streamed, and a rule keeps at most 2,000 leads.
 - **One file, no libraries.** The graphs are SVG and HTML from Go's template engine. A chart library or a separate report service would have added a dependency without a need.
 
-## 14. Security model
+## 14. Scores
+
+A score says where to look first. It is the sum of factors, between 0 and 100, and every output that shows a score also shows its factors.
+
+| Factors | Points |
+|---|---|
+| The most important lead: high, medium, low; each further one, up to three | 40, 22, 8; 4 |
+| The two best groups, from admin to files | 14 to 6 |
+| Takes parameters; code sends POST, PUT, PATCH or DELETE requests to it | 5; 6 |
+| Answered with a page; answered with 401 or 403 | 8; 6 |
+| Only code names it; only archives link to it, and it still answers | 8; 10 |
+| No earlier run of the program saw it | 10 |
+| Static file; same answer as many other endpoints of the host; 404 or 410 only | -20; -25; -40 |
+
+- The weights are judgment, not measurement. The section `scoring` of the configuration replaces any of them and adds rules of your own.
+- Scores are computed when they are needed, from facts in the store. The same run and configuration always give the same scores.
+- Some factors are also tags, such as `only-in-code` or `new`, which `--tag` filters by.
+
+## 15. History
+
+**Comparison.** `orca results diff` reads both runs in the same order and merges them, so memory grows with the number of changes and not with the size of the runs. It reports new and missing hosts, new endpoints, endpoints whose status or leads changed, scripts with other content, new routes, and endpoints that were not found again. Notes say why two runs may not be comparable: other settings, another scope, or tasks that failed. Without `--from`, it takes the latest earlier run with the same targets and settings, if there is one. "Not found again" is deliberately not called "removed", because a crawl never sees everything.
+
+**Monitoring.** `orca monitor` creates a run with the targets and settings of the latest one, under the scope that applies now, and then compares. It is a loop in the foreground or a single round (`--once`), so the operating system's own scheduler can start it; ORCA installs no service. An unfinished run is continued first.
+
+**Messages** go to one webhook and hold the changes with a minimum score, with secrets removed. The address must use HTTPS, except on the same machine, is never printed, and redirects are not followed. Nothing is sent when nothing changed.
+
+## 16. Security model
 
 | Threat | Control |
 |---|---|
@@ -351,21 +412,24 @@ Decisions:
 | Memory exhaustion through tool output | Line cap, bounded batches, stderr ring buffer |
 | Secrets in exports or logs | Redaction; database and exports readable only by the owner |
 | Hostile text in the security report | Escaping per format; content security policy; evidence is cut short and holds only printable characters |
+| Script or page made to slow ORCA down | One pass over the content; bounds for size, groups and matches; tests with hostile input |
+| Mentions, links or commands in a chat message through text from a website | Escaping for Slack; Discord messages without mentions and previews |
 | Rogue worker **[P2]** | Mutual TLS, per-worker identity, server-side scope check on every result |
 
-## 15. Testing strategy
+## 17. Testing strategy
 
 - **Unit:** scope, normalization, parsing, naming, configuration.
 - **Integration:** engine with scripted adapters covering retry, crash, resume, duplicates and worker counts; the proxy against local servers.
-- **End to end:** the real Katana and GoSpider against a controlled local site that contains out-of-scope traps, and the real URLFinder against a canned archive response.
+- **End to end:** the real Katana and GoSpider against a controlled local site that contains out-of-scope traps, and the real URLFinder against a canned archive response. A second site is a single-page app that answers every address; the test probes its API, changes it and expects one alert.
+- **Property tests and fuzzing:** imported scope is never wider than the file; the search for fixed texts before a pattern loses no match; the code reader takes any input.
 - **Fixtures:** adapter tests use output captured from the verified versions.
 
-## 16. Roadmap and acceptance
+## 18. Roadmap and acceptance
 
 | Phase | Delivers | Accepted when |
 |---|---|---|
 | 1 Standalone MVP | Sections marked [P1] | Acceptance scenarios 1, 2, 3, 5, 6, 7, 8 and 9 pass, and 4 passes for local crashes |
 | 2 Distributed | Coordinator, workers, leases, authentication, PostgreSQL | Scenario 4 passes with a worker killed mid-task, with the same export as standalone |
-| 3 Endpoint intelligence | Classification and leads (built, section 13); JavaScript pipeline, explained scoring | Every score lists its factors |
-| 4 Programs and history | Scope history commands, diff, schedules | Scenario 10 |
+| 3 Endpoint intelligence (built) | Classification and leads, JavaScript pipeline (section 13), explained scoring (section 14) | Every score lists its factors |
+| 4 Programs and history (built) | Scope import and history, diff, monitoring (section 15) | Scenario 10 |
 | 5 Hardening | Benchmarks, CI/CD, packaging, OS-level sandbox | Measured, published benchmarks |
