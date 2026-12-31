@@ -31,3 +31,36 @@ func TestRead(t *testing.T) {
 		t.Errorf("dedup kept %d of %d", len(got), len(ts))
 	}
 }
+
+func TestReadFormats(t *testing.T) {
+	const bad = "invalid"
+	for _, c := range []struct{ name, in, want string }{
+		{"ORCA urls.json", "[\n{\"url\":\"https://e.test/a\",\"host\":\"e.test\"},\n{\"url\":\"https://e.test/b,c\"}\n]\n", "https://e.test/a https://e.test/b,c"},
+		{"empty array", "[]\n", ""},
+		{"compact array", `[{"host":"a.test"},{"host":"b.test"},{"x":1},7]`, "a.test b.test invalid invalid"},
+		{"array of names", "\ufeff\n [\"a.test\",\r\n\"https://b.test/\"]", "a.test https://b.test/"},
+		{"ORCA urls.csv", "url,scheme,host\nhttps://e.test/a,https,e.test\n\"https://e.test/b,c\",https,e.test\n", "https://e.test/a https://e.test/b,c"},
+		{"ORCA hosts.csv", "host,status,urls,detail\r\na.test,ok,3,\r\n,ok,0,\r\n*.b.test,ok,1,x\r\n", "a.test invalid invalid"},
+		{"CSV of another tool", "timestamp,\"Input\",port\n1,a.test,443\n2\n", "a.test invalid"},
+		{"no CSV", "https://e.test/a,url,host\nhttps://e.test/b\n", "https://e.test/a,url,host https://e.test/b"},
+		{"IPv6 first", "[2001:db8::1]\na.test\n", "2001:db8::1 a.test"},
+	} {
+		ts, err := Read(strings.NewReader(c.in))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		var got []string
+		for _, x := range ts {
+			if x.Kind == KindInvalid {
+				x.Value = bad
+			}
+			got = append(got, x.Value)
+		}
+		if s := strings.Join(got, " "); s != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, s, c.want)
+		}
+	}
+	if ts, err := Read(strings.NewReader(`["a.test", "b.te`)); err == nil || len(ts) != 1 {
+		t.Errorf("a file that was cut off: %v %v", ts, err)
+	}
+}

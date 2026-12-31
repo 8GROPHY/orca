@@ -192,9 +192,6 @@ func TestOverwriteRules(t *testing.T) {
 	if m := read(t, dir, "summary.txt"); !strings.Contains(m, "State         paused") || !strings.Contains(m, "orca jobs resume") {
 		t.Errorf("incomplete run not marked:\n%s", m)
 	}
-	if got, _ := EarlierFormats(o.Dir, j); !slices.Equal(got, []string{"txt", "json"}) {
-		t.Errorf("earlier formats %q", got)
-	}
 	j.State = model.JobCompleted
 	if _, err := Write(t.Context(), s, j, o); err != nil {
 		t.Errorf("could not replace an incomplete export: %v", err)
@@ -210,9 +207,6 @@ func TestOverwriteRules(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, markerName)); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := EarlierFormats(o.Dir, j); !slices.Equal(got, []string{"txt", "json"}) {
-		t.Errorf("earlier formats from a manifest %q", got)
-	}
 	o.Formats = []string{"csv"}
 	if _, err := Write(t.Context(), s, j, o); err != nil {
 		t.Errorf("force with only a manifest: %v", err)
@@ -223,9 +217,6 @@ func TestOverwriteRules(t *testing.T) {
 	}
 	if _, err := Write(t.Context(), s, j, o); err == nil {
 		t.Error("replaced a foreign directory")
-	}
-	if got, _ := EarlierFormats(o.Dir, j); got != nil {
-		t.Errorf("formats of a foreign directory: %q", got)
 	}
 	left, _ := filepath.Glob(filepath.Join(o.Dir, "acme", ".orca-*"))
 	if len(left) != 0 {

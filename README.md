@@ -196,7 +196,7 @@ orca scope check --program acme https://api.example.com/v1
 orca recon --program acme --input targets.txt --profile standard --tree
 ```
 
-`--input` takes hosts, URLs or JSON Lines, including ORCA's own `urls` and `hosts` files in `.txt` and `.jsonl` format. Use `-` for standard input.
+`--input` takes one host or URL per line. It also reads JSON Lines, a JSON array, and a CSV file with a header, and takes the targets from the field `url`, `host` or `input`. This covers ORCA's own `urls` and `hosts` files in every format. Use `-` for standard input.
 
 Results are `.txt` files unless you choose [another format](#output-formats), for example with `--format json`.
 
@@ -209,6 +209,8 @@ Results are `.txt` files unless you choose [another format](#output-formats), fo
 | `*.example.com` | All subdomains, but not `example.com` itself |
 | `https://example.com/app` | That scheme, host, port and path prefix |
 | `192.0.2.0/24` | Addresses in the range; also permits private destinations |
+
+ORCA refuses a wildcard over a suffix where anyone can register a name, such as `*.com` or `*.co.uk`.
 
 ## Use cases
 
@@ -287,7 +289,9 @@ orca recon --program acme --input targets.txt --json | jq -r .output
 | `orca jobs list`, `status`, `resume`, `cancel` | Inspect and control runs |
 | `orca results tree` | Print a run's URL tree |
 | `orca results export` | Write a run's results again, in other formats or filtered |
+| `orca audit` | Show the audit log: scope changes, runs, and how many requests were refused and why |
 | `orca doctor` | Check the tools, storage and configuration |
+| `orca version` | Print the version; `orca --version` does the same |
 | `orca completion` | Generate shell completion |
 
 Main options of `orca recon`:
@@ -311,6 +315,16 @@ Main options of `orca recon`:
 Every command has `--help`. Global options are `--config`, `--data-dir`, `--json` and `--log-level`. `--json` prints a command's own output as JSON; it does not choose the result files.
 
 **Exit codes:** 0 success, 1 failure, 2 usage error, 3 partially completed (see `orca jobs status RUN_ID`), 4 nothing in scope, 130 interrupted.
+
+### Interrupted runs
+
+Ctrl-C stops the crawlers, keeps what they found and writes the results so far. If ORCA itself is killed or the machine loses power, the run is shown as `paused` within a minute. In both cases, continue it with:
+
+```sh
+orca jobs resume RUN_ID
+```
+
+Finished work is not repeated. The results go to the same folder, in the same layout and formats and with the same report. Options that you add, such as `--format json`, replace those of the run. Only `--include-secrets` has to be given again. The request budget per host covers the whole run, so resuming does not refill it. Only the requests of crawlers that ran when ORCA was killed are not counted.
 
 ## Results
 
@@ -378,16 +392,16 @@ These work with `orca recon`, `orca jobs resume` and `orca results export`:
 
 | Option | Purpose | Accepted values | Default |
 |---|---|---|---|
-| `--format` | File formats to write | `txt`, `json`, `jsonl`, `csv`; several are separated by commas, without spaces | `txt`; `jobs resume` keeps the formats the run already has |
+| `--format` | File formats to write | `txt`, `json`, `jsonl`, `csv`; several are separated by commas, without spaces | `txt` |
 | `--tree` | One folder per registered domain and host | None; the same as `--output-layout tree` | Off |
 | `--output-layout` | Folder layout | `flat`, `tree` | `flat`, or the configured layout |
 | `--output-dir` | Where to write results | A folder | `results`, or the configured folder |
-| `--report` | Also write a [security report](#security-report) | None | Off; `jobs resume` keeps the report the run already has |
+| `--report` | Also write a [security report](#security-report) | None | Off |
 | `--report-format` | File formats of the report; implies `--report` | `html`, `md`, `json`, `csv`; several are separated by commas, without spaces | `html` |
 | `--include-secrets` | Turn redaction off | None | Off |
 | `--no-export` | Store the run without writing files; not for `results export` | None; cannot be combined with `--format` or `--report` | Off |
 
-Upper case and a leading dot are accepted, so `--format .TXT` works too.
+`orca jobs resume` uses the choices of the run as its defaults. Upper case and a leading dot are accepted, so `--format .TXT` works too.
 
 ### Examples
 
@@ -597,7 +611,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o orca.exe ./cmd/orca
 
 To build every release archive into `dist/`, install [GoReleaser](https://goreleaser.com/install/) and run `make snapshot`.
 
-Main libraries: [cobra](https://github.com/spf13/cobra) for the command line, [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) for storage, [yaml](https://github.com/yaml/go-yaml) for configuration, and `golang.org/x/net` and `x/time`.
+Main libraries: [cobra](https://github.com/spf13/cobra) for the command line, [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) for storage, [yaml](https://github.com/yaml/go-yaml) for configuration, and `golang.org/x/net`, `x/sys`, `x/text` and `x/time`.
 
 ### Tests
 
@@ -635,7 +649,7 @@ The full design is in [docs/SPEC.md](docs/SPEC.md).
 - The security report matches patterns. It misses leaks that no pattern describes, and some matches are harmless.
 - The crawlers are not sandboxed by the operating system. ORCA gives them its proxy as their only route, but a tool that ignored its settings could connect directly.
 - URLFinder's own archive queries are not limited by path rules, rate limits or headers. Its results are scope-checked.
-- On Windows, stopping a run ends the crawler but not programs it started, such as a headless browser. Result files get the permissions of the folder they are in.
+- On Windows, result files get the permissions of the folder they are in.
 - The full test with all three crawlers has only been run on Linux. The other tests also run on Windows and macOS.
 
 ## Contributing

@@ -37,6 +37,29 @@ jobs:
       - name: Race detector
         run: make race
 
+  release-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Build every release archive without publishing it
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: release --snapshot --clean
+      - name: Unpack and run the Linux binary
+        run: |
+          (cd dist && sha256sum --check checksums.txt)
+          mkdir /tmp/orca
+          tar -xzf dist/orca_*_linux_amd64.tar.gz -C /tmp/orca --strip-components=1
+          ls /tmp/orca
+          /tmp/orca/orca version | grep snapshot
+          /tmp/orca/orca program create smoke-test
+
   end-to-end:
     runs-on: ubuntu-latest
     steps:

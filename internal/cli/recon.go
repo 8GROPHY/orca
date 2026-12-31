@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -53,21 +54,61 @@ type outputFlags struct {
 	noExport    bool
 }
 
-func (o *outputFlags) register(cmd *cobra.Command, defaultFormats string) {
+// register adds the options. kept says that the command continues a run and
+// uses the choices of that run by default.
+func (o *outputFlags) register(cmd *cobra.Command, kept bool) {
+	formats, dir, layout, reports := "txt", "from configuration: results", "from configuration: flat", "html"
+	if kept {
+		formats, dir, layout, reports = "those of the run", "that of the run", "that of the run", "those of the run, or html"
+	}
 	f := cmd.Flags()
 	o.formats.parse, o.reportAs.parse = export.ParseFormats, export.ParseReportFormats
-	f.Var(&o.formats, "format", "result file formats, separated by commas: "+strings.Join(export.Formats, ", ")+" (default: "+defaultFormats+")")
-	f.StringVar(&o.dir, "output-dir", "", "directory for results (default from configuration: results)")
-	f.StringVar(&o.layout, "output-layout", "", "flat or tree")
+	f.Var(&o.formats, "format", "result file formats, separated by commas: "+strings.Join(export.Formats, ", ")+" (default: "+formats+")")
+	f.StringVar(&o.dir, "output-dir", "", "directory for results (default "+dir+")")
+	f.StringVar(&o.layout, "output-layout", "", "flat or tree (default "+layout+")")
 	f.BoolVar(&o.tree, "tree", false, "same as --output-layout tree; works with every format")
 	f.BoolVar(&o.report, "report", false, "also write a security analysis report with graphs (report.html)")
-	f.Var(&o.reportAs, "report-format", "report formats, separated by commas: "+strings.Join(report.Formats, ", ")+" (default: html); implies --report")
+	f.Var(&o.reportAs, "report-format", "report formats, separated by commas: "+strings.Join(report.Formats, ", ")+" (default: "+reports+"); implies --report")
 	f.BoolVar(&o.secrets, "include-secrets", false, "write credentials and sensitive parameter values in plain text")
 }
 
 // registerNoExport adds --no-export, for commands that also do other work.
 func (o *outputFlags) registerNoExport(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&o.noExport, "no-export", false, "store results without writing files")
+}
+
+// chosen reports whether an option that says how to write results was given.
+func (o *outputFlags) chosen() bool {
+	return o.dir != "" || o.layout != "" || o.tree || o.secrets || o.report || len(o.formats.names)+len(o.reportAs.names) > 0
+}
+
+// resume returns the options for continuing a run: how it was started, except
+// where the command line says something else.
+func (o *outputFlags) resume(c config.Config, kept model.JobOutput) (export.Options, error) {
+	if kept.NoExport && !o.chosen() {
+		o.noExport = true
+	}
+	if kept.Dir != "" {
+		c.Output.Dir, c.Output.Layout = kept.Dir, kept.Layout
+	}
+	out, err := o.options(c)
+	if err != nil || o.noExport {
+		return out, err
+	}
+	if len(o.formats.names) == 0 && len(kept.Formats) > 0 {
+		out.Formats = kept.Formats
+	}
+	if len(out.Report) == 0 {
+		out.Report = kept.Report
+	}
+	return out, nil
+}
+
+// output describes the options for the stored run. It leaves out
+// --include-secrets, which has to be given each time.
+func (o *outputFlags) output(e export.Options) (model.JobOutput, error) {
+	dir, err := filepath.Abs(e.Dir) // the run may be resumed from another folder
+	return model.JobOutput{Dir: dir, Layout: e.Layout, Formats: e.Formats, Report: e.Report, NoExport: o.noExport}, err
 }
 
 func (o *outputFlags) options(c config.Config) (export.Options, error) {
@@ -162,6 +203,10 @@ reads the pages that the crawlers open anyway and sends no extra requests.`,
 			if err != nil {
 				return err
 			}
+			output, err := of.output(opts)
+			if err != nil {
+				return err
+			}
 			if profileName == "" {
 				profileName = a.cfg.Profile
 			}
@@ -219,7 +264,7 @@ reads the pages that the crawlers open anyway and sends no extra requests.`,
 				}
 				e := a.engine(s, runner)
 				job, checked, err := e.Create(ctx, engine.Request{Program: prog, ProfileName: profileName,
-					Profile: p.Capped(a.cfg.Programs[prog.Name]), Resolve: a.cfg.Resolve, Targets: ts, ReadContent: len(opts.Report) > 0})
+					Profile: p.Capped(a.cfg.Programs[prog.Name]), Resolve: a.cfg.Resolve, Targets: ts, ReadContent: len(opts.Report) > 0, Output: output})
 				a.reportRejected(prog, checked, of.noExport, opts.Formats)
 				if errors.Is(err, engine.ErrNoTargets) {
 					return &exitError{exitScope, err}
@@ -237,7 +282,7 @@ reads the pages that the crawlers open anyway and sends no extra requests.`,
 	f := cmd.Flags()
 	f.StringVar(&program, "program", "", "program whose scope applies (default: one that covers exactly the targets)")
 	f.StringArrayVar(&targets, "target", nil, "domain, subdomain or URL (repeatable)")
-	f.StringArrayVar(&inputs, "input", nil, "file with one target per line, a urls or hosts file from ORCA (.txt or .jsonl), or - for standard input (repeatable)")
+	f.StringArrayVar(&inputs, "input", nil, "file with one target per line, a urls or hosts file from ORCA (any format), or - for standard input (repeatable)")
 	f.StringVar(&profileName, "profile", "", "quick, standard, deep or a custom profile")
 	f.StringSliceVar(&tools, "tools", nil, "comma-separated tools: "+strings.Join(adapter.Names(), ", "))
 	f.IntVar(&depth, "depth", 0, "crawl depth")
@@ -247,7 +292,7 @@ reads the pages that the crawlers open anyway and sends no extra requests.`,
 	f.BoolVar(&headless, "headless", false, "let Katana drive an installed Chrome")
 	f.BoolVar(&subdomains, "include-subdomains", false, "when creating a program or with --add-to-scope: also authorize all subdomains of the targets")
 	f.BoolVar(&addToScope, "add-to-scope", false, "authorize the targets in a program that already exists; its exclusions still win")
-	of.register(cmd, "txt")
+	of.register(cmd, false)
 	of.registerNoExport(cmd)
 	return cmd
 }
@@ -406,7 +451,7 @@ func targetRules(ts []model.Target, subdomains bool, current []model.ScopeRule) 
 			texts = append(texts, "*."+t.Host)
 		}
 		for _, text := range texts {
-			r, err := scope.ParseRule(text, false)
+			r, err := scope.ParseInclude(text)
 			if err != nil {
 				return nil, err
 			}

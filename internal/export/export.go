@@ -191,8 +191,6 @@ type marker struct {
 	Run      string         `json:"run"`
 	State    model.JobState `json:"state"`
 	Complete bool           `json:"complete"`
-	Formats  []string       `json:"formats"`
-	Report   []string       `json:"report,omitempty"`
 }
 
 // readMarker reads a results directory's marker. Results written before there
@@ -206,21 +204,6 @@ func readMarker(dir string) (m marker, err error) {
 		return m, err
 	}
 	return m, json.Unmarshal(data, &m)
-}
-
-// EarlierFormats returns the formats of the results and of the report that a
-// run already has below dir, or nil when there are none.
-func EarlierFormats(dir string, job model.Job) (formats, reportFormats []string) {
-	m, err := readMarker(filepath.Join(dir, job.Program, job.ID))
-	if err != nil || m.Run != job.ID {
-		return nil, nil
-	}
-	formats, err = ParseFormats(m.Formats)
-	reportFormats, rerr := ParseReportFormats(m.Report)
-	if err != nil || rerr != nil {
-		return nil, nil
-	}
-	return formats, reportFormats
 }
 
 // mayReplace allows replacing a directory only with force, or when it is an
@@ -455,7 +438,7 @@ func (w *writer) finish(ctx context.Context, s store.Store, job model.Job) error
 			return err
 		}
 	}
-	return writeJSON(filepath.Join(w.root, markerName), marker{Run: job.ID, State: job.State, Complete: m.Complete, Formats: w.o.Formats, Report: w.o.Report})
+	return writeJSON(filepath.Join(w.root, markerName), marker{Run: job.ID, State: job.State, Complete: m.Complete})
 }
 
 // manifest describes the run, without the list of files.

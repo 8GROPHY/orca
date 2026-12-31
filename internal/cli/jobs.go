@@ -62,6 +62,9 @@ func (a *app) jobsCmd() *cobra.Command {
 				}
 				for i := range tasks {
 					tasks[i].Seed = seedLabel(tasks[i])
+					if tasks[i].State == model.TaskRunning && j.State != model.JobRunning {
+						tasks[i].State = model.TaskQueued // its process is gone; resuming starts it again
+					}
 				}
 				if a.json {
 					return a.printJSON(map[string]any{"job": j, "tasks": tasks, "host_status": rep.Hosts, "stats": rep.Stats})
@@ -120,26 +123,22 @@ func (a *app) jobsCmd() *cobra.Command {
 		Use: "resume RUN_ID", Short: "Continue an interrupted run or retry failed tasks", Args: cobra.ExactArgs(1),
 		Long: `Continue an interrupted run or retry failed tasks.
 
-Without --format, the results keep the formats that the run already has in the
-output directory, or are written as .txt files when there are none. A run with
-a security report keeps that too.`,
+The results go to the same folder, in the same layout and formats and with the
+same security report as before. Options given here replace those of the run.
+Only --include-secrets is not remembered.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			opts, err := of.options(a.cfg)
-			if err != nil {
-				return err
+			if _, err := of.options(a.cfg); err != nil {
+				return err // before the database is opened
 			}
 			return a.withStore(ctx, func(s store.Store) error {
 				j, err := s.Job(ctx, args[0])
 				if err != nil {
 					return err
 				}
-				formats, reportFormats := export.EarlierFormats(opts.Dir, j)
-				if len(of.formats.names) == 0 && len(formats) > 0 {
-					opts.Formats = formats
-				}
-				if len(opts.Report) == 0 && !of.noExport {
-					opts.Report = reportFormats
+				opts, err := of.resume(a.cfg, j.Output)
+				if err != nil {
+					return err
 				}
 				tasks, err := s.Tasks(ctx, j.Seq)
 				if err != nil {
@@ -155,13 +154,27 @@ a security report keeps that too.`,
 				if err != nil {
 					return &exitError{exitUsage, err}
 				}
+				switch j.State {
+				case model.JobRunning, model.JobCompleted, model.JobCancelled: // refused below
+				default:
+					if of.noExport {
+						break
+					}
+					output, err := of.output(opts)
+					if err != nil {
+						return err
+					}
+					if err := s.SetOutput(ctx, j.Seq, output); err != nil {
+						return err
+					}
+				}
 				e := a.engine(s, runner)
 				e.ReadContent = len(opts.Report) > 0
 				return a.runJob(ctx, s, e, j, opts, of.noExport)
 			})
 		},
 	}
-	of.register(resume, "the formats the run already has, or txt")
+	of.register(resume, true)
 	of.registerNoExport(resume)
 	return group("jobs", "Inspect and control runs", list, status, cancel, resume)
 }
@@ -244,7 +257,7 @@ func (a *app) resultsCmd() *cobra.Command {
 		},
 	}
 	filters(exp)
-	of.register(exp, "txt")
+	of.register(exp, false)
 	exp.Flags().BoolVar(&force, "force", false, "replace an earlier export of the same run")
 
 	tree := &cobra.Command{

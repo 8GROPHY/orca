@@ -16,6 +16,7 @@ import (
 	"github.com/8GROPHY/orca/internal/analyze"
 	"github.com/8GROPHY/orca/internal/model"
 	"github.com/8GROPHY/orca/internal/proxy"
+	"github.com/8GROPHY/orca/internal/store"
 	"github.com/8GROPHY/orca/internal/urlx"
 )
 
@@ -28,17 +29,33 @@ func (x *execution) runTask(ctx context.Context, t model.Task) error {
 	if ferr := s.flush(); ferr != nil {
 		return fmt.Errorf("store results of %s: %w", t.Tool, ferr)
 	}
-	if ctx.Err() != nil {
-		return nil // interrupted: the job's conclusion requeues or cancels it
+	if len(s.blocked) > 0 {
+		var parts []string
+		for _, k := range slices.Sorted(maps.Keys(s.blocked)) {
+			parts = append(parts, fmt.Sprintf("%s=%d", k, s.blocked[k]))
+		}
+		if err := x.Store.Audit(s.ctx, x.job.ID, "requests_blocked", t.Tool+" "+urlx.Redact(t.Seed)+" "+strings.Join(parts, " ")); err != nil {
+			return err
+		}
 	}
-
+	for kind, n := range t.Stats.Blocked { // by earlier attempts
+		s.blocked[kind] += n
+	}
 	t.FinishedAt = time.Now()
 	t.Stats = model.TaskStats{
 		ToolVersion: x.Runner.Version(t.Tool), DurationMS: time.Since(start).Milliseconds(),
 		Lines: res.Lines, Findings: res.Findings, Unparsed: res.Unparsed, TimedOut: res.TimedOut,
-		Invalid: s.invalid, OutOfScope: s.rejected, Requests: s.requests, Blocked: s.blocked,
-		BudgetHit: s.blocked[proxy.BlockBudget] > 0,
+		Invalid: s.invalid, OutOfScope: s.rejected, Requests: t.Stats.Requests + s.requests, Blocked: s.blocked, BudgetHit: s.budgetHit,
 		CPUMillis: res.CPU.Milliseconds(), MaxRSSKBytes: res.MaxRSSKBytes, Warnings: slices.Concat(s.warnings, res.Warnings),
+	}
+	if ctx.Err() != nil {
+		if errors.Is(context.Cause(ctx), store.ErrLease) {
+			return nil // the task belongs to another process now
+		}
+		// Interrupted: record what was sent and leave the task for later. The
+		// job's conclusion cancels it if there is no later.
+		t.State, t.Attempts, t.FinishedAt = model.TaskQueued, t.Attempts-1, time.Time{}
+		return x.Store.FinishTask(s.ctx, t, time.Time{})
 	}
 	if err == nil {
 		err = s.verdict(t.Tool, res)
@@ -58,15 +75,6 @@ func (x *execution) runTask(ctx context.Context, t model.Task) error {
 	}
 	x.Log.Info("task finished", "tool", t.Tool, "seed", urlx.Redact(t.Seed), "state", t.State, "attempt", t.Attempts,
 		"findings", t.Stats.Findings, "requests", t.Stats.Requests, "duration_ms", t.Stats.DurationMS, "error", t.Error)
-	if len(s.blocked) > 0 {
-		var parts []string
-		for _, k := range slices.Sorted(maps.Keys(s.blocked)) {
-			parts = append(parts, fmt.Sprintf("%s=%d", k, s.blocked[k]))
-		}
-		if err := x.Store.Audit(s.ctx, x.job.ID, "requests_blocked", t.Tool+" "+urlx.Redact(t.Seed)+" "+strings.Join(parts, " ")); err != nil {
-			return err
-		}
-	}
 	if err := x.Store.FinishTask(s.ctx, t, notBefore); err != nil {
 		return err
 	}
@@ -81,13 +89,13 @@ func (x *execution) runTask(ctx context.Context, t model.Task) error {
 func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res adapter.Result, err error) {
 	a, err := adapter.Get(t.Tool)
 	if err != nil {
-		return res, errors.Join(err, adapter.ErrPermanent)
+		return res, adapter.Permanent(err)
 	}
 	// Scope is checked again here because it may have changed since planning.
 	if len(t.URLs) > 0 {
 		t.URLs = slices.DeleteFunc(t.URLs, func(u string) bool { return x.checkSeed(u) != nil })
 		if len(t.URLs) == 0 {
-			return res, fmt.Errorf("no URL of this task is in scope anymore: %w", adapter.ErrPermanent)
+			return res, adapter.Permanent(errors.New("no URL of this task is in scope anymore"))
 		}
 		s.onlyNew = map[string]bool{}
 		for _, u := range t.URLs {
@@ -117,7 +125,13 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res ada
 		}
 		defer px.Close()
 		if !strings.Contains(spec.Seed, "://") {
-			if spec.Seed, err = x.probe(ctx, spec.Seed, t.Attempts, s); err != nil {
+			spec.Seed, err = x.probe(ctx, spec.Seed, t.Attempts, s)
+			var blocked *proxy.BlockedError
+			if errors.As(err, &blocked) && blocked.Kind == proxy.BlockBudget {
+				s.budgetHit = true
+				return res, nil
+			}
+			if err != nil {
 				return res, err
 			}
 		}
@@ -150,16 +164,16 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res ada
 func (x *execution) checkSeed(seed string) error {
 	if !strings.Contains(seed, "://") {
 		if d := x.checkHost(seed); !d.Allowed {
-			return fmt.Errorf("%s is no longer in scope: %s: %w", seed, d.Reason, adapter.ErrPermanent)
+			return adapter.Permanent(fmt.Errorf("%s is no longer in scope: %s", seed, d.Reason))
 		}
 		return nil
 	}
 	u, err := urlx.Parse(seed)
 	if err != nil {
-		return errors.Join(err, adapter.ErrPermanent)
+		return adapter.Permanent(err)
 	}
 	if d := x.gate.Check(u); !d.Allowed {
-		return fmt.Errorf("%s is no longer in scope: %s: %w", urlx.Redact(seed), d.Reason, adapter.ErrPermanent)
+		return adapter.Permanent(fmt.Errorf("%s is no longer in scope: %s", urlx.Redact(seed), d.Reason))
 	}
 	return nil
 }
@@ -217,6 +231,7 @@ type sink struct {
 	invalid, rejected, requests int64
 	observed                    int64
 	blocked                     map[string]int
+	budgetHit                   bool
 }
 
 func (s *sink) finding(f adapter.Finding) error {
@@ -281,6 +296,7 @@ func (s *sink) hooks() proxy.Hooks {
 				return
 			}
 			s.blocked[kind]++
+			s.budgetHit = s.budgetHit || kind == proxy.BlockBudget
 			if err == nil && kind == proxy.BlockScope {
 				_ = s.add(u, "", "")
 			}
@@ -330,7 +346,7 @@ func (s *sink) verdict(tool string, res adapter.Result) error {
 	if warnings := slices.Concat(s.warnings, res.Warnings); res.Findings == 0 && s.answered == 0 && len(warnings) > 0 {
 		return fmt.Errorf("no archive answered: %s", strings.Join(warnings, ", "))
 	}
-	if s.active() && s.observed == 0 && s.blocked[proxy.BlockBudget] == 0 {
+	if s.active() && s.observed == 0 && !s.budgetHit {
 		return errNoAnswer
 	}
 	return nil

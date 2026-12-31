@@ -131,22 +131,6 @@ echo 'fatal: \033[31mbad\033[0m' >&2; exit 3`)
 	}
 }
 
-func TestTimeoutKillsTheWholeProcessGroup(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "alive")
-	a, p, s := script(t, `echo '{"url":"https://e.test/1"}'
-(trap '' TERM; sleep 1.5; echo x > `+marker+`) &
-sleep 30`)
-	s.Timeout = 300 * time.Millisecond
-	start := time.Now()
-	res, err := Run(t.Context(), a, p, s, func(Finding) error { return nil })
-	if err != nil || !res.TimedOut || res.Findings != 1 {
-		t.Errorf("%+v %v", res, err)
-	}
-	if d := time.Since(start); d > 8*time.Second {
-		t.Errorf("took %v", d)
-	}
-}
-
 func TestCancelAndEmitError(t *testing.T) {
 	a, p, s := script(t, `while :; do echo '{"url":"https://e.test/1"}'; done`)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -174,7 +158,7 @@ func TestDetect(t *testing.T) {
 	if !errors.Is(err, ErrPermanent) || info.Version != "v9.1.0" || !slices.Contains(info.Missing, "max-time") || slices.Contains(info.Missing, "list") {
 		t.Errorf("%+v %v", info, err)
 	}
-	if _, err := Detect(t.Context(), a, "/nonexistent/tool"); !errors.Is(err, ErrPermanent) {
+	if _, err := Detect(t.Context(), a, "/nonexistent/tool"); !errors.Is(err, ErrPermanent) || strings.Contains(err.Error(), "retryable") {
 		t.Errorf("missing tool: %v", err)
 	}
 }

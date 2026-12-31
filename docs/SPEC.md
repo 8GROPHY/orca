@@ -141,6 +141,8 @@ Grouping never deletes a variant.
 | `https://example.com/app` | That scheme, host, port and path prefix on a segment boundary |
 | `192.0.2.0/24` | IP-literal hosts in the range, and permission to connect to those addresses |
 
+A wildcard over a public suffix that a registry sells names under, such as `*.co.uk`, is refused when it is added: nobody can authorize it.
+
 Exclusions always win, and nothing is in scope by default. Path ambiguity is resolved against the researcher: an exclusion matches if **any** reading of the path matches (raw, decoded, dot-segments resolved, any case), an inclusion only if **every** reading does. Path exclusions ignore the scheme.
 
 ### Why tool flags are not enough
@@ -159,12 +161,12 @@ Every active tool runs with its proxy flag and the proxy environment variables p
 1. Rebuilds the full URL. HTTPS is terminated with an in-memory certificate authority generated for the process, so path rules apply to HTTPS too.
 2. Checks the policy. A redirect is a new request, so redirects are checked the same way.
 3. Resolves the host and refuses private, loopback, link-local and reserved addresses unless a CIDR rule authorizes them. It connects to the address it checked, which defeats DNS rebinding.
-4. Applies the global and per-host rate limits and the per-host request budget, shared by all tasks in the run.
+4. Applies the global and per-host rate limits and the per-host request budget, shared by all tasks in the run. Requests from before an interruption count towards the budget when a run is resumed; only those of tasks that ran when ORCA was killed are unknown.
 5. Adds program headers, such as a required bug bounty header, so they never appear in process arguments.
 6. Records method, status and content type of the real response.
 7. When the run writes a security report, keeps a copy of the first 4 MiB of each body while it passes it on, and searches it (section 13). This causes no extra request.
 
-Refused requests are dropped, counted and audited. The connection is closed without an answer, so a tool cannot report an ORCA error page as the target's response.
+Refused requests are dropped, counted and audited (`orca audit`). The connection is closed without an answer, so a tool cannot report an ORCA error page as the target's response.
 
 ### Checkpoints
 
@@ -200,7 +202,7 @@ type Adapter interface {
 }
 ```
 
-The shared runner does everything else: detection, process groups, timeout, cancellation, bounded line reading, stderr capture and statistics. Adding a tool means adding one file and one registry entry. Arguments are passed as an array; no shell is involved.
+The shared runner does everything else: detection, stopping the tool together with every program it started (a process group on Unix, a job object on Windows), timeout, cancellation, bounded line reading, stderr capture and statistics. Adding a tool means adding one file and one registry entry. Arguments are passed as an array; no shell is involved.
 
 | Tool | Verified | Output used | Quirks handled |
 |---|---|---|---|
@@ -229,7 +231,9 @@ task: queued -> running -> completed
 - Failed tasks retry with exponential backoff up to the profile limit. Permanent errors, such as a missing tool, do not retry.
 - Before a crawl of a host, ORCA looks for a scheme that answers, HTTPS first. All tools share the outcome, so a dead host is contacted once per attempt and not once per attempt and tool. If the name does not resolve, or only to reserved addresses that the scope does not authorize, the task is `skipped` without a retry.
 - Tasks run tool by tool: every target with the first tool, then every target with the next. Tools running at the same time then work on different hosts and do not share one host's rate limit.
-- The running process renews a lease on the job. If it crashes, the lease expires and `orca jobs resume` re-queues only unfinished tasks.
+- The running process renews a lease on the job. If it crashes, the lease expires, the run is shown as `paused`, and `orca jobs resume` re-queues only unfinished tasks.
+- The choices about output (folder, layout, formats, report) are stored with the job. Resuming uses them unless options replace them. `--include-secrets` is not stored: showing secrets is always an explicit choice.
+- A task keeps its statistics across attempts: requests and refusals add up, also those of an interrupted attempt.
 - Ctrl-C stops the tools, saves what they produced and pauses the job.
 - Hosts are expanded in waves. When all tasks finish, new in-scope hosts are ranked (seen by an active crawler first, then by number of tools, then by name) and the first N are scheduled. This keeps selection independent of timing.
 - Links between hosts are opened after that. A crawl stays on one host, so an in-scope link it finds to another host may never be opened by that host's own crawl. ORCA schedules such links once no new hosts remain, sorted by host and URL, up to `follow_urls` and at most 5 parameter variants per endpoint. Static files are skipped. The proxy answers pages the run already opened with an empty response, so they are not requested again.
@@ -266,6 +270,7 @@ Precedence, lowest to highest: built-in defaults, config file, `ORCA_*` environm
 | `orca recon` | Run reconnaissance **[P1]** |
 | `orca jobs list`, `status`, `cancel`, `resume` | Manage runs **[P1]** |
 | `orca results export`, `tree` | Regenerate output from storage **[P1]** |
+| `orca audit` | Show the audit log **[P1]** |
 | `orca doctor`, `version` | Check tools and environment **[P1]** |
 | `orca coordinator start`, `worker start`, `workers list` | **[P2]** |
 | `orca results diff` | **[P4]** |
@@ -295,12 +300,14 @@ results/<program>/<run>/
 | `jsonl` | `urls.jsonl` `endpoints.jsonl` | `hosts.jsonl` `out-of-scope.jsonl` |
 | `csv` | `urls.csv` | `hosts.csv` `out-of-scope.csv` |
 
-- **Only what was asked for:** every file has the extension of a selected format. The exceptions are the security report, which has its own option, and `.orca-run`, a marker with the run ID, state and formats. It lets ORCA recognize its own directories, and lets `jobs resume` keep a run's formats.
+- **Only what was asked for:** every file has the extension of a selected format. The exceptions are the security report, which has its own option, and `.orca-run`, a marker with the run ID and state. It lets ORCA recognize its own directories.
 - **Accounted for:** the `hosts` file has one entry for every target host, with its outcome, the reason if it was not crawled, and its number of URLs.
 - **Deterministic:** the store is read in a total order, and output contains no export timestamp. Exporting the same run twice gives identical bytes.
 - **Atomic:** files are built in a staging directory that is renamed into place. An existing run directory is never replaced without `--force`.
 - **Safe names:** directory names come from validated A-label hosts. Reserved names, over-long names and IPv6 literals get a hash suffix.
 - **Honest:** `summary.txt`, `summary.json` and `.orca-run` carry the job state and mark interrupted runs. `manifest.json` adds the settings, the targets and a SHA-256 for each file.
+- **Readable by ORCA:** `--input` accepts the `urls` and `hosts` files in every format.
+- **Safe to open:** a CSV cell that a spreadsheet would run as a formula gets a leading apostrophe. URLs never start like one, so they are unchanged.
 - **Redacted:** passwords in URLs and values of sensitive parameters are replaced by `REDACTED` unless `--include-secrets` is given.
 
 ## 13. Security report

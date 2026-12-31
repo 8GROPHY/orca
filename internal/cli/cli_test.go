@@ -87,6 +87,12 @@ func TestStandaloneWorkflow(t *testing.T) {
 		t.Errorf("jobs list:\n%s", out)
 	}
 	run(0, "jobs", "status", rep.Run)
+	if out, _ := run(0, "audit"); !strings.Contains(out, "job_completed") || !strings.Contains(out, "scope_changed") {
+		t.Errorf("audit log:\n%s", out)
+	}
+	if out, _ := run(0, "audit", "--run", rep.Run, "--limit", "1"); !strings.Contains(out, "job_completed") || strings.Count(out, "\n") != 2 {
+		t.Errorf("audit log of the run:\n%s", out)
+	}
 	run(exitFailure, "jobs", "cancel", rep.Run)
 	run(exitFailure, "jobs", "resume", rep.Run)
 	if _, e := run(exitFailure, "results", "export", "--run", rep.Run, "--tree"); !strings.Contains(e, "--force") {
@@ -270,6 +276,70 @@ func TestReport(t *testing.T) {
 	}
 }
 
+// A resumed run writes the same results as before, wherever it is resumed.
+func TestResumeKeepsTheOutput(t *testing.T) {
+	base := setup(t)
+	fail := filepath.Join(filepath.Dir(base[1]), "fail")
+	broken := func(args string) runReport {
+		t.Helper()
+		if err := os.WriteFile(fail, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errOut := orca(t, "", append(append(base[:2:2], "--json", "recon", "--target", "example.com", "--tools", "urlfinder", "--profile", "once"),
+			strings.Fields(args)...)...)
+		var rep runReport
+		if err := json.Unmarshal([]byte(out), &rep); err != nil || code != exitFailure {
+			t.Fatalf("exit code %d, %v\n%s%s", code, err, out, errOut)
+		}
+		if err := os.Remove(fail); err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	resume := func(run, args string) runReport {
+		t.Helper()
+		code, out, errOut := orca(t, "", append(append(base[:2:2], "--json", "jobs", "resume", run), strings.Fields(args)...)...)
+		var rep runReport
+		if err := json.Unmarshal([]byte(out), &rep); err != nil || code != 0 {
+			t.Fatalf("exit code %d, %v\n%s%s", code, err, out, errOut)
+		}
+		return rep
+	}
+	layout := func(rep runReport) string {
+		if _, err := os.Stat(filepath.Join(rep.Output, "example.com", "example.com")); err == nil {
+			return "tree"
+		}
+		return "flat"
+	}
+
+	t.Chdir(t.TempDir())
+	const options = "--tree --format json,csv --report-format md --output-dir here"
+	first := broken(options)
+	parent, err := os.Stat(filepath.Dir(first.Output))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	second := resume(first.Run, "")
+	if same, err := os.Stat(filepath.Dir(second.Output)); err != nil || !os.SameFile(parent, same) ||
+		filepath.Base(second.Output) != filepath.Base(first.Output) || layout(second) != "tree" || extensions(t, second.Output) != ".csv .json .md" {
+		t.Errorf("wrote %s in the layout %s to %s, first to %s", extensions(t, second.Output), layout(second), second.Output, first.Output)
+	}
+
+	first, dir := broken(options), t.TempDir()
+	second = resume(first.Run, "--output-layout flat --format txt --output-dir "+dir)
+	if !strings.HasPrefix(second.Output, dir) || layout(second) != "flat" || extensions(t, second.Output) != ".md .txt" {
+		t.Errorf("options were ignored: wrote %s in the layout %s to %s", extensions(t, second.Output), layout(second), second.Output)
+	}
+
+	if rep := resume(broken("--no-export").Run, ""); rep.Output != "" {
+		t.Errorf("resuming a run without results wrote %s", rep.Output)
+	}
+	if rep := resume(broken("--no-export").Run, "--format csv"); extensions(t, rep.Output) != ".csv" {
+		t.Errorf("wrote %s", extensions(t, rep.Output))
+	}
+}
+
 func TestFormatErrors(t *testing.T) {
 	base := setup(t)
 	recon := "recon --tools urlfinder --target example.com "
@@ -328,14 +398,27 @@ func TestUsageErrors(t *testing.T) {
 		{exitUsage, "recon --tools urlfinder --target example.com --tree --output-layout flat"},
 		{exitUsage, "recon --tools urlfinder --target example.com --output-layout cube"},
 		{exitUsage, "recon --bogus"},
+		{exitUsage, "bogus"},
+		{exitUsage, "jobs bogus"},
+		{exitUsage, "jobs status"},
+		{exitUsage, "jobs resume a b"},
+		{exitUsage, "program create"},
+		{exitUsage, "scope list"},
+		{exitUsage, "results tree"},
+		{exitUsage, "version x"},
 		{exitUsage, "program create ../x"},
 		{exitUsage, "--log-level loud version"},
 		{exitFailure, "jobs status nope"},
 		{0, "program create acme"},
 		{exitScope, "recon --tools urlfinder --target example.com --program acme"},
 		{exitUsage, "scope add --program acme --include *"},
+		{exitUsage, "scope add --program acme --include *.co.uk"},
+		{exitUsage, "recon --tools urlfinder --target co.uk --include-subdomains"},
+		{exitFailure, "audit --run nope"},
 		{exitUsage, "recon --tools urlfinder --target example.com --program acme --include-subdomains"},
 		{0, "version"},
+		{0, "--version"},
+		{0, "jobs"},
 	} {
 		code, out, errOut := orca(t, "", append(base[:2:2], strings.Fields(c.args)...)...)
 		if code != c.code || (code != 0 && errOut == "") {

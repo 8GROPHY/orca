@@ -68,7 +68,7 @@ type Gate struct {
 
 type hostState struct {
 	limiter *rate.Limiter
-	used    int
+	used    int64
 }
 
 // NewGate builds a Gate.
@@ -115,16 +115,29 @@ func (g *Gate) Check(u urlx.URL) scope.Decision {
 	return d
 }
 
+// host returns the state of a host. The caller holds g.mu.
+func (g *Gate) host(name string) *hostState {
+	h := g.hosts[name]
+	if h == nil {
+		h = &hostState{limiter: newLimiter(g.cfg.RatePerHost)}
+		g.hosts[name] = h
+	}
+	return h
+}
+
+// Used counts requests from before the gate existed against a host's budget.
+func (g *Gate) Used(host string, requests int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.host(host).used += requests
+}
+
 // reserve counts a request against the host's budget.
 func (g *Gate) reserve(host string) (*rate.Limiter, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	h := g.hosts[host]
-	if h == nil {
-		h = &hostState{limiter: newLimiter(g.cfg.RatePerHost)}
-		g.hosts[host] = h
-	}
-	if h.used >= g.cfg.MaxRequestsPerHost {
+	h := g.host(host)
+	if h.used >= int64(g.cfg.MaxRequestsPerHost) {
 		return nil, false
 	}
 	h.used++

@@ -79,6 +79,14 @@ func (e *Engine) Run(ctx context.Context, job model.Job) (model.JobState, error)
 	if _, err := e.Store.RequeueTasks(ctx, job.Seq, job.State.Finished()); err != nil {
 		return job.State, err
 	}
+	// The request budget covers the whole run, not each time it is resumed.
+	tasks, err := e.Store.Tasks(ctx, job.Seq)
+	if err != nil {
+		return job.State, err
+	}
+	for _, t := range tasks {
+		gate.Used(t.Host(), t.Stats.Requests)
+	}
 
 	runCtx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)

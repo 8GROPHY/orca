@@ -283,8 +283,8 @@ func (c *Collector) flush() error {
 		for _, f := range e.Found {
 			found = append(found, f.Rule+": "+f.Value)
 		}
-		return c.csv.Write([]string{e.Endpoint, e.Host, e.Path, strings.Join(e.Groups, " "), e.Priority.String(), strings.Join(e.Rules, " "),
-			cell(strings.Join(e.Params, " ")), strconv.Itoa(e.Variants), joinInts(e.Statuses, " "), strings.Join(e.Sources, " "), strings.Join(found, "; ")})
+		return c.csv.Write(Row(e.Endpoint, e.Host, e.Path, strings.Join(e.Groups, " "), e.Priority.String(), strings.Join(e.Rules, " "),
+			strings.Join(e.Params, " "), strconv.Itoa(e.Variants), joinInts(e.Statuses, " "), strings.Join(e.Sources, " "), strings.Join(found, "; ")))
 	}
 	return nil
 }
@@ -355,13 +355,15 @@ func joinInts(v []int, sep string) string {
 	return strings.Join(out, sep)
 }
 
-// cell keeps a spreadsheet from reading text that a website chose as a
-// formula.
-func cell(s string) string {
-	if s != "" && strings.IndexByte("=+-@\t\r", s[0]) >= 0 {
-		return "'" + s
+// Row makes a CSV row safe to open: a spreadsheet would run a cell that starts
+// like a formula, and names of parameters come from the target.
+func Row(cells ...string) []string {
+	for i, s := range cells {
+		if s != "" && strings.IndexByte("=+-@\t\r", s[0]) >= 0 {
+			cells[i] = "'" + s
+		}
 	}
-	return s
+	return cells
 }
 
 // marshal encodes without HTML escaping, so "&" stays readable in URLs.

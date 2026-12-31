@@ -41,6 +41,9 @@ type Store interface {
 	Scope(ctx context.Context, programID int64, revision int) (model.ScopeRevision, error)
 
 	CreateJob(ctx context.Context, job *model.Job, targets []model.Target, tasks []model.Task, seeds model.Batch) error
+	// SetOutput changes where and how a job writes its results.
+	SetOutput(ctx context.Context, jobSeq int64, out model.JobOutput) error
+	// Job returns a job. One that was running when its process died is paused.
 	Job(ctx context.Context, id string) (model.Job, error)
 	Jobs(ctx context.Context, program string, limit int) ([]model.Job, error)
 	Targets(ctx context.Context, jobSeq int64) ([]model.Target, error)
@@ -91,4 +94,7 @@ type Store interface {
 	URLsByHost(ctx context.Context, jobSeq int64) (map[string]int64, error)
 
 	Audit(ctx context.Context, jobID, event, detail string) error
+	// AuditEvents lists the latest events, newest first. An empty jobID
+	// selects all.
+	AuditEvents(ctx context.Context, jobID string, limit int) ([]model.AuditEvent, error)
 }

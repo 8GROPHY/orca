@@ -379,15 +379,55 @@ func TestInterruptAndResumeSkipsCompletedWork(t *testing.T) {
 	if _, ok := f.urls(j.ID)["/b-found"]; !ok {
 		t.Error("results of the interrupted task were lost")
 	}
+	requests := func() int64 {
+		t.Helper()
+		st, err := f.store.Stats(t.Context(), j.Seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Requests
+	}
+	if n := requests(); n != 2 { // a and b
+		t.Errorf("%d requests recorded before resuming, want 2", n)
+	}
 	if st := f.run(t.Context(), j.ID); st != model.JobCompleted {
 		t.Fatalf("state after resume %s", st)
 	}
 	if r := f.runner.runs; r["katana a"] != 1 || r["katana b"] != 2 || r["katana c"] != 1 {
 		t.Errorf("runs %v", r)
 	}
+	if n := requests(); n != 4 { // b twice
+		t.Errorf("%d requests recorded, want 4", n)
+	}
 	job, _ := f.store.Job(t.Context(), j.ID)
 	if _, err := f.engine.Run(t.Context(), job); !errors.Is(err, ErrFinished) {
 		t.Errorf("completed job ran again: %v", err)
+	}
+}
+
+// Resuming a run must not give it a new request budget.
+func TestBudgetCoversTheWholeRun(t *testing.T) {
+	f := newFixture(t)
+	f.engine.Workers = 1
+	f.engine.Program = func(string) config.Program { return config.Program{MaxRequestsPerHost: 2} }
+	ctx, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+	f.runner.fn = func(_ context.Context, _ string, s adapter.Spec, n int, emit func(string) error) (adapter.Result, error) {
+		if strings.HasSuffix(s.Seed, "/b") && n == 1 {
+			interrupt()
+		}
+		return adapter.Result{}, emit(s.Seed)
+	}
+	j := f.mustCreate([]string{"katana"}, f.base+"/a", f.base+"/b", f.base+"/c")
+	if st := f.run(ctx, j.ID); st != model.JobPaused {
+		t.Fatalf("state %s", st)
+	}
+	f.run(t.Context(), j.ID)
+	if want := map[string]int{"/a": 1, "/b": 1}; !maps.Equal(f.hits, want) {
+		t.Errorf("requests %v, want %v", f.hits, want)
+	}
+	if st, err := f.store.Stats(t.Context(), j.Seq); err != nil || st.Requests != 2 || st.BudgetHit != 2 || st.Blocked["host_budget"] != 2 {
+		t.Errorf("stats %+v %v", st, err)
 	}
 }
 

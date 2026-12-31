@@ -5,6 +5,8 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+
+	"github.com/8GROPHY/orca/internal/report"
 )
 
 // list writes the same records as lines of text, JSON Lines, a JSON array and
@@ -58,7 +60,7 @@ func (l *list) add(v any, key, line string, cells func() []string) error {
 		errs = append(errs, err, jerr, werr)
 	}
 	if l.csv != nil {
-		errs = append(errs, l.csv.Write(cells()))
+		errs = append(errs, l.csv.Write(report.Row(cells()...)))
 	}
 	l.n++
 	return errors.Join(errs...)

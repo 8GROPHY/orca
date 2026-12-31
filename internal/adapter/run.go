@@ -38,7 +38,7 @@ const maxWarnings = 10
 func Run(ctx context.Context, a Adapter, path string, spec Spec, emit func(Finding) error) (Result, error) {
 	var res Result
 	if err := a.Validate(spec); err != nil {
-		return res, fmt.Errorf("%w: %w", err, ErrPermanent)
+		return res, Permanent(err)
 	}
 	args, err := a.Command(spec)
 	if err != nil {
@@ -60,11 +60,12 @@ func Run(ctx context.Context, a Adapter, path string, spec Spec, emit func(Findi
 	}
 	if err := cmd.Start(); err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
-			return res, fmt.Errorf("start %s: %w: %w", a.Name(), err, ErrPermanent)
+			return res, Permanent(fmt.Errorf("start %s: %w", a.Name(), err))
 		}
 		return res, fmt.Errorf("start %s: %w", a.Name(), err)
 	}
 
+	tool := newGroup(cmd)
 	tctx, cancel := context.WithTimeout(ctx, spec.Timeout)
 	defer cancel()
 	exited := make(chan struct{})
@@ -75,11 +76,17 @@ func Run(ctx context.Context, a Adapter, path string, spec Spec, emit func(Findi
 			return
 		case <-tctx.Done():
 		}
-		signalGroup(cmd, false)
+		tool.stop(false)
+		select {
+		case <-exited:
+			return
+		case <-time.After(killGrace):
+		}
+		tool.stop(true)
 		select {
 		case <-exited:
 		case <-time.After(killGrace):
-			signalGroup(cmd, true)
+			_ = stdout.Close() // held open by a program that left the group
 		}
 	})
 
@@ -111,7 +118,7 @@ func Run(ctx context.Context, a Adapter, path string, spec Spec, emit func(Findi
 	waitErr := cmd.Wait()
 	close(exited)
 	wg.Wait()
-	signalGroup(cmd, true) // clean up children such as headless browsers
+	tool.close() // such as headless browsers
 	res.Warnings = tail.warnings
 	if ps := cmd.ProcessState; ps != nil {
 		res.CPU = ps.UserTime() + ps.SystemTime()
