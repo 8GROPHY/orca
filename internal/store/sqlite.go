@@ -43,7 +43,11 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 	q := url.Values{"_txlock": {"immediate"}, "_pragma": {
 		"busy_timeout(15000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)",
 	}}
-	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: q.Encode()}).String()
+	uriPath := filepath.ToSlash(path)
+	if filepath.VolumeName(path) != "" && !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath // file:///C:/dir/orca.db
+	}
+	dsn := (&url.URL{Scheme: "file", Path: uriPath, RawQuery: q.Encode()}).String()
 	s := &SQLite{}
 	if s.w, err = sql.Open("sqlite", dsn); err != nil {
 		return nil, err

@@ -1,6 +1,27 @@
+# Binaries and release artifacts
 /orca
+/dist/
+*.exe
+*.test
+
+# Go tooling
+*.out
+coverage.*
+go.work
+go.work.sum
+
+# ORCA data: databases and results can hold sensitive target data
 /results/
 /exports/
 *.db
 *.db-shm
 *.db-wal
+/orca.yaml
+.env
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

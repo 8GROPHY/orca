@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,7 +19,11 @@ import (
 
 func open(t *testing.T) (*SQLite, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "sub dir", "o?rca#.db") // characters that need escaping in a DSN
+	name := "o?rca#.db" // characters that need escaping in a DSN
+	if runtime.GOOS == "windows" {
+		name = "o%rca#.db" // ? is not allowed in Windows file names
+	}
+	path := filepath.Join(t.TempDir(), "sub dir", name)
 	s, err := OpenSQLite(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
@@ -26,9 +32,11 @@ func open(t *testing.T) (*SQLite, string) {
 	return s, path
 }
 
+var programs atomic.Int64
+
 func newJob(t *testing.T, s Store, tasks ...model.Task) model.Job {
 	t.Helper()
-	p, err := s.CreateProgram(t.Context(), "p"+fmt.Sprint(time.Now().UnixNano()))
+	p, err := s.CreateProgram(t.Context(), "p"+fmt.Sprint(programs.Add(1)))
 	if err != nil {
 		t.Fatal(err)
 	}

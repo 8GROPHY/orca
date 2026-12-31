@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -21,14 +22,25 @@ func setup(t *testing.T) []string {
 	t.Setenv("ORCA_CONFIG", "")
 	dir := t.TempDir()
 	// A passive tool that needs no network.
-	tool := filepath.Join(dir, "urlfinder")
-	if err := os.WriteFile(tool, []byte(`#!/bin/sh
+	tool, script := filepath.Join(dir, "urlfinder"), `#!/bin/sh
 case "$1" in
 -version) echo "Current Version: v0.0.3";;
 -h) printf ' -list\n -jsonl\n -collect-sources\n -proxy\n -no-color\n -disable-update-check\n -max-time\n -timeout\n -field-scope\n';;
 *) echo '{"url":"https://example.com/a?id=1","sources":["waybackarchive"]}'; echo '{"url":"https://out.test/","sources":["x"]}';;
 esac
-`), 0o700); err != nil {
+`
+	if runtime.GOOS == "windows" {
+		tool, script = tool+".bat", `@echo off
+if "%1"=="-version" (echo Current Version: v0.0.3& exit /b 0)
+if "%1"=="-h" (
+for %%f in (list jsonl collect-sources proxy no-color disable-update-check max-time timeout field-scope) do echo  -%%f
+exit /b 0
+)
+echo {"url":"https://example.com/a?id=1","sources":["waybackarchive"]}
+echo {"url":"https://out.test/","sources":["x"]}
+`
+	}
+	if err := os.WriteFile(tool, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	conf := filepath.Join(dir, "orca.yaml")

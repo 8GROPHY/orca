@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -150,7 +151,7 @@ func TestRedaction(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if fi.Mode().Perm()&0o077 != 0 {
+		if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 { // Windows has no Unix permission bits
 			t.Errorf("%s is accessible to others: %v", p, fi.Mode())
 		}
 		if !d.IsDir() {
