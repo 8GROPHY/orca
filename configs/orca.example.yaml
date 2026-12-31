@@ -3,7 +3,7 @@
 
 # data_dir: /var/lib/orca      # database location (default ~/.local/share/orca)
 profile: standard              # quick, standard, deep or a custom name
-workers: 2                     # tool processes running at the same time
+workers: 2                     # crawlers running at the same time
 log_level: warn                # debug, info, warn or error
 
 output:
@@ -26,6 +26,7 @@ profiles:
   # expand_hosts and follow_urls limit how many discovered hosts, and links
   # between hosts, a run opens. probe_urls is the same for endpoints that were
   # found but not opened; 0 turns this off, unless --probe asks for it.
+  # share_pages: false makes every crawler request each page for itself.
   # New profiles start from "standard".
   gentle:
     tools: [katana]

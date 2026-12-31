@@ -44,7 +44,7 @@ ORCA also reads JSON Lines, a JSON array, and CSV with a header, and takes the t
 
 If the list has grown since the last run, ORCA skips the new names until you authorize them with `--add-to-scope`.
 
-For a long list, `--workers 6` crawls more hosts at the same time. The limits per host and in total still hold.
+For a long list, `--workers 6` crawls more hosts at the same time. The limits per host and in total still hold. Hosts that do not answer do not hold up the others.
 
 ### All subdomains of a domain
 
@@ -98,6 +98,16 @@ Programs often limit automated tools. These options replace the value of the pro
 | `--workers` | Crawlers that run at the same time | `--workers 4` |
 
 The rate applies to all crawlers together. Two crawlers on one host share it.
+
+The rate decides how long most runs take: 1,000 pages at 10 requests per second are 100 seconds, on any computer. If the program allows more than the profile sends, a higher `--rate` saves the most time.
+
+### Pages that several crawlers open
+
+Katana and GoSpider open mostly the same pages. ORCA requests such a page once and gives both the same answer, so the run is shorter and the target gets fewer requests. The summary counts these pages under `Saved`. Error pages and refusals, such as status 403 or 429, are requested by each crawler, because the target may answer the next one differently.
+
+If a website gives every crawler another page on purpose, turn this off with `share_pages: false` in a [profile](configuration.md#profiles).
+
+### Fixed limits for a program
 
 To make sure that no run is ever faster than a program allows, write the limit into the [configuration](configuration.md#programs). No option can exceed it:
 

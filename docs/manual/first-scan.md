@@ -71,7 +71,7 @@ Where to look first: orca results top --run run-20261231-211216
 |---|---|
 | Unique URLs | What the run found, and which tool found it. `orca` stands for addresses that ORCA read from scripts itself |
 | In code | Endpoints that scripts name. Many of them are not linked from any page |
-| Requests | How many requests the target received, and how many ORCA refused to send |
+| Requests | How many requests the target received, and how many ORCA refused to send. With several crawlers, `Saved` counts the pages that ORCA did not have to request again |
 | Out of scope | Links to other sites. ORCA wrote them down and did not open them |
 | Leads | Things that deserve a check by hand |
 
