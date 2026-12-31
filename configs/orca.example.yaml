@@ -41,6 +41,9 @@ programs:
     # Sent to in-scope hosts only. Use ${VAR} for secrets.
     headers:
       X-Bug-Bounty: your-handle
+    # Let the crawlers send POST, PUT, PATCH and DELETE requests. They can change
+    # data on the target, so ORCA refuses them by default.
+    # allow_write_methods: true
 
 # How endpoints are scored. "orca results top" shows the reasons for a score.
 # The weights here are the built-in ones; name only those that you change. Rules

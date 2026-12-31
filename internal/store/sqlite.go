@@ -466,6 +466,7 @@ func (s *SQLite) UnopenedURLs(ctx context.Context, jobSeq int64, source string) 
 		SELECT normalized FROM ranked r WHERE n=1
 			AND endpoint NOT IN (SELECT x.endpoint FROM observations o JOIN urls x ON x.id=o.url_id WHERE o.job=?1)
 			AND endpoint NOT IN (SELECT target FROM routes WHERE job=?1 GROUP BY target HAVING min(method NOT IN ('','GET','HEAD')))
+			AND endpoint NOT IN (SELECT x.endpoint FROM discoveries d JOIN urls x ON x.id=d.url_id WHERE d.job=?1 GROUP BY x.endpoint HAVING min(d.source='`+model.SourceWrite+`'))
 			AND EXISTS (SELECT 1 FROM targets t WHERE t.job=?1 AND t.host=r.host AND t.accepted)
 			AND normalized NOT IN (SELECT seed FROM tasks WHERE job=?1)
 			AND normalized NOT IN (SELECT j.value FROM tasks t, json_each(t.urls) j WHERE t.job=?1)

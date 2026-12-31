@@ -172,12 +172,13 @@ Every active tool runs with its proxy flag and the proxy environment variables p
 
 1. Rebuilds the full URL. HTTPS is terminated with an in-memory certificate authority generated for the process, so path rules apply to HTTPS too.
 2. Checks the policy. A redirect is a new request, so redirects are checked the same way.
-3. Resolves the host and refuses private, loopback, link-local and reserved addresses unless a CIDR rule authorizes them. It connects to the address it checked, which defeats DNS rebinding.
-4. Applies the global and per-host rate limits and the per-host request budget, shared by all tasks in the run. Requests from before an interruption count towards the budget when a run is resumed; only those of tasks that ran when ORCA was killed are unknown.
-5. Adds program headers, such as a required bug bounty header, so they never appear in process arguments.
-6. Records method, status and content type of the real response.
-7. Keeps a copy of the first 4 MiB of each body (32 MiB of a source map) while it passes it on, and reads it (section 13). This causes no extra request.
-8. Keeps a crawler from getting lost. Single-page apps answer every address with the same page, and a relative link on it leads to ever longer addresses. A path that repeats the same one to three segments four times in a row is refused before it costs budget. A tool gets the same page under at most five addresses; further copies reach it without content, and so without links. Copies are recognized by a hash that leaves out the address and random values. ORCA itself still reads and records every answer.
+3. Refuses every method except GET, HEAD and OPTIONS, unless the program's configuration has `allow_write_methods: true`. Katana sends POST, PUT and PATCH to the addresses in `hx-post`, `hx-put` and `hx-patch`, which presses the buttons of a page that uses htmx, and a page in Chrome can send anything. The address stays in the results with the source `write-request`, and `--probe` leaves it out.
+4. Resolves the host and refuses private, loopback, link-local and reserved addresses unless a CIDR rule authorizes them. It connects to the address it checked, which defeats DNS rebinding.
+5. Applies the global and per-host rate limits and the per-host request budget, shared by all tasks in the run. Requests from before an interruption count towards the budget when a run is resumed; only those of tasks that ran when ORCA was killed are unknown.
+6. Adds program headers, such as a required bug bounty header, so they never appear in process arguments.
+7. Records method, status and content type of the real response.
+8. Keeps a copy of the first 4 MiB of each body (32 MiB of a source map) while it passes it on, and reads it (section 13). This causes no extra request.
+9. Keeps a crawler from getting lost. Single-page apps answer every address with the same page, and a relative link on it leads to ever longer addresses. A path that repeats the same one to three segments four times in a row is refused before it costs budget. A tool gets the same page under at most five addresses; further copies reach it without content, and so without links. Copies are recognized by a hash that leaves out the address and random values. ORCA itself still reads and records every answer.
 
 Refused requests are dropped, counted and audited (`orca audit`). The connection is closed without an answer, so a tool cannot report an ORCA error page as the target's response.
 
@@ -197,6 +198,7 @@ A resumed job must satisfy both the scope revision it started with and the curre
 
 - URLFinder queries third-party archives, not the target, so it does not use the scope proxy. Its results are scope-checked. Its requests pass through a separate loopback relay that notes which archives fail, because URLFinder does not say so. The relay verifies the archives' certificates and applies no scope.
 - The proxy speaks HTTP/1.1 and refuses WebSocket upgrades.
+- A refused method also stops requests that only read data, such as GraphQL queries by POST. The proxy cannot tell them apart. A GET request that changes something passes.
 - Program headers and rate limits do not apply to URLFinder. The relay uses the operator's `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` when set.
 - ORCA does not sandbox the tool at operating system level. A tool that ignored both its proxy flag and the environment could connect directly. Network namespaces are a Phase 5 item.
 
@@ -406,6 +408,7 @@ A score says where to look first. It is the sum of factors, between 0 and 100, a
 | Threat | Control |
 |---|---|
 | Hostile page steers a crawler out of scope or to internal addresses | Scope proxy and address guard |
+| Crawler presses a button and changes data on the target | Only GET, HEAD and OPTIONS pass, unless the program's configuration allows more |
 | Command injection through a target | No shell; validated targets; targets passed as flag values |
 | Path traversal through a hostname | Validated host alphabet and safe directory names |
 | Terminal or log injection through tool output | URLs with control characters are rejected |

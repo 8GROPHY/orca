@@ -307,12 +307,14 @@ func (e *Engine) newGate(ctx context.Context, job model.Job, set settings) (*pro
 	if err != nil {
 		return nil, nil, err
 	}
-	headers, err := e.Program(job.Program).ExpandHeaders(e.Getenv)
+	program := e.Program(job.Program)
+	headers, err := program.ExpandHeaders(e.Getenv)
 	if err != nil {
 		return nil, nil, fmt.Errorf("program %s: %w", job.Program, err)
 	}
 	policies := []*scope.Policy{pinned, current}
 	gate, err := proxy.NewGate(proxy.GateConfig{Policies: policies, Resolve: set.Resolve, Headers: headers,
-		RatePerHost: set.Profile.RatePerHost, RateTotal: set.Profile.RateTotal, MaxRequestsPerHost: set.Profile.MaxRequestsPerHost})
+		RatePerHost: set.Profile.RatePerHost, RateTotal: set.Profile.RateTotal, MaxRequestsPerHost: set.Profile.MaxRequestsPerHost,
+		AllowWrites: program.AllowWriteMethods})
 	return gate, policies, err
 }

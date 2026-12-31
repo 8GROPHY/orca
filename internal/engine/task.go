@@ -292,8 +292,13 @@ func (s *sink) hooks() proxy.Hooks {
 			}
 			s.blocked[kind]++
 			s.budgetHit = s.budgetHit || kind == proxy.BlockBudget
-			if err == nil && kind == proxy.BlockScope {
+			switch {
+			case err != nil:
+			case kind == proxy.BlockScope:
 				_ = s.add(u, "", "")
+			case kind == proxy.BlockWrite: // the address is worth knowing, and the tool may not report it
+				s.batch.Discoveries = append(s.batch.Discoveries, model.Discovery{URL: u, Tool: s.tool, Source: model.SourceWrite, Seen: time.Now()})
+				_ = s.maybeFlush()
 			}
 		},
 	}

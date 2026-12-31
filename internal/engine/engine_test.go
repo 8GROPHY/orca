@@ -440,6 +440,42 @@ func TestBudgetCoversTheWholeRun(t *testing.T) {
 	}
 }
 
+// A crawler's request that could change data is not sent, unless the program's
+// configuration allows it. Its address is kept, but --probe leaves it alone.
+func TestWritesNeedPermission(t *testing.T) {
+	for allow, hits := range map[bool]map[string]int{false: {"/a": 1}, true: {"/a": 1, "/account/close": 1}} {
+		f := newFixture(t)
+		f.engine.Program = func(name string) config.Program { return config.Program{AllowWriteMethods: allow && name == "acme"} }
+		f.runner.fn = func(_ context.Context, _ string, s adapter.Spec, _ int, emit func(string) error) (adapter.Result, error) {
+			pu, _ := url.Parse(s.ProxyURL)
+			c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}}
+			if resp, err := c.Post(f.base+"/account/close", "text/plain", nil); err == nil {
+				resp.Body.Close()
+			}
+			return adapter.Result{}, emit(s.Seed)
+		}
+		j := f.mustCreate([]string{"katana"}, f.base+"/a")
+		if st := f.run(t.Context(), j.ID); st != model.JobCompleted {
+			t.Fatalf("state %s", st)
+		}
+		if !maps.Equal(f.hits, hits) {
+			t.Errorf("writes allowed %v: requests %v, want %v", allow, f.hits, hits)
+		}
+		if allow {
+			continue
+		}
+		if st, err := f.store.Stats(t.Context(), j.Seq); err != nil || st.Blocked["write_method"] != 1 {
+			t.Errorf("stats %+v %v", st, err)
+		}
+		if got := f.urls(j.ID)["/account/close"]; !slices.Equal(got, []string{"katana"}) {
+			t.Errorf("the refused address was found by %q", got)
+		}
+		if got, err := f.store.UnopenedURLs(t.Context(), j.Seq, ""); err != nil || len(got) != 0 {
+			t.Errorf("would be probed: %q %v", got, err)
+		}
+	}
+}
+
 // leakedKey has the format of an AWS key ID. It is made up.
 const leakedKey = "AKIA" + "Q3EGR7XTKB5WZAM2"
 

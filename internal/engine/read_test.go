@@ -176,7 +176,9 @@ func TestProbeOfASilentHost(t *testing.T) {
 		t.Fatalf("state %s", st)
 	}
 	st, err := f.store.Stats(t.Context(), j.Seq)
-	if err != nil || st.Requests != 1+2*(maxSilence+1) && st.Requests != 1+2*maxSilence {
+	// Each of the two attempts may already have handed over one more address
+	// when it notices the silence.
+	if err != nil || st.Requests < 1+2*maxSilence || st.Requests > 1+2*(maxSilence+1) {
 		t.Errorf("%d requests, %v", st.Requests, err)
 	}
 }

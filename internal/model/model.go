@@ -150,6 +150,10 @@ type TaskStats struct {
 	Warnings     []string       `json:"warnings,omitempty"`
 }
 
+// SourceWrite is the source of an address that ORCA learned from a request it
+// refused, because the method could change data.
+const SourceWrite = "write-request"
+
 // Discovery is one tool reporting one URL.
 type Discovery struct {
 	URL    urlx.URL

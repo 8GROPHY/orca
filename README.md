@@ -14,7 +14,7 @@
 [![Linux, macOS and Windows](https://img.shields.io/badge/runs%20on-Linux%20%7C%20macOS%20%7C%20Windows-3f5662?labelColor=24292e)](#install)
 [![MIT License](https://img.shields.io/badge/license-MIT-c93a20?labelColor=24292e)](LICENSE)
 
-**[Install](#install)** · **[Quick start](#quick-start)** · **[Use cases](#use-cases)** · **[Commands](#commands)** · **[Results](#result-files)** · **[Output formats](#output-formats)** · **[Security report](#security-report)** · **[Configuration](#configuration)** · **[Roadmap](#roadmap)** · **[Design](docs/SPEC.md)**
+**[User manual](docs/manual/README.md)** · **[Install](#install)** · **[Quick start](#quick-start)** · **[Use cases](#use-cases)** · **[Commands](#commands)** · **[Results](#result-files)** · **[Output formats](#output-formats)** · **[Security report](#security-report)** · **[Configuration](#configuration)** · **[Roadmap](#roadmap)** · **[Design](docs/SPEC.md)**
 
 </div>
 
@@ -52,7 +52,7 @@ Each crawler finds different URLs, prints them in its own format, and has its ow
 <td width="50%" valign="top">
 <img src="docs/assets/icons/scope.svg" width="48" height="48" alt=""><br>
 <b>Scope on every crawler request</b><br>
-Katana and GoSpider can only reach the network through ORCA's local proxy. It refuses anything out of scope, including redirects. Exclusions always win.
+Katana and GoSpider can only reach the network through ORCA's local proxy. It refuses anything out of scope, including redirects. Exclusions always win. It also refuses POST, PUT, PATCH and DELETE requests, which could change something on the target, unless you [allow them](docs/manual/scanning.md#requests-that-change-something) for a program.
 </td>
 <td width="50%" valign="top">
 <img src="docs/assets/icons/merge.svg" width="48" height="48" alt=""><br>
@@ -176,6 +176,9 @@ orca doctor
 For other versions of a tool, ORCA checks that every option it needs still exists.
 
 ## Quick start
+
+> [!TIP]
+> New to ORCA? The [user manual](docs/manual/README.md) explains everything step by step. It starts with an [exercise on a practice site](docs/manual/first-scan.md) that runs on your own computer.
 
 Crawl one target:
 
@@ -761,6 +764,7 @@ make e2e        # the real crawlers against a local site; needs ports 80 and 443
 ```
 cmd/orca/       program entry point
 configs/        example configuration
+docs/manual/    user manual
 docs/SPEC.md    architecture and design
 docs/assets/    README artwork and the scripts that draw it
 internal/       scope engine, proxy, tool adapters, job engine, storage, code reader, scoring, comparison, reports, exports, CLI
@@ -787,6 +791,7 @@ The full design is in [docs/SPEC.md](docs/SPEC.md).
 - The security report matches patterns. It misses leaks that no pattern describes, and some matches are harmless.
 - The crawlers are not sandboxed by the operating system. ORCA gives them its proxy as their only route, but a tool that ignored its settings could connect directly.
 - URLFinder's own archive queries are not limited by path rules, rate limits or headers. Its results are scope-checked.
+- With `--headless`, pages that load their content by POST, such as many GraphQL apps, stay incomplete unless you [allow such requests](docs/manual/scanning.md#requests-that-change-something). A link that changes something when it is opened is not recognized: exclude it.
 - On Windows, result files get the permissions of the folder they are in.
 - The full test with all three crawlers has only been run on Linux. The other tests also run on Windows and macOS.
 

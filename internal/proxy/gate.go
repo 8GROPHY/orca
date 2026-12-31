@@ -33,6 +33,7 @@ const (
 	BlockWebSocket = "websocket"
 	BlockMalformed = "malformed"
 	BlockLoop      = "loop"
+	BlockWrite     = "write_method"
 )
 
 // BlockedError reports a refused request.
@@ -52,6 +53,9 @@ type GateConfig struct {
 	RatePerHost        float64
 	RateTotal          float64
 	MaxRequestsPerHost int
+	// AllowWrites lets requests pass whose method can change data on the
+	// server. Crawlers send some without being asked, see readOnly.
+	AllowWrites bool
 }
 
 // Gate is shared by all tasks of a run, so limits hold across tools.
@@ -95,6 +99,14 @@ func NewGate(cfg GateConfig) (*Gate, error) {
 		DisableCompression:    true, // pass bodies through unchanged
 	}
 	return g, nil
+}
+
+// readOnly reports whether a method only reads, by its definition in HTTP.
+// Katana sends POST, PUT and PATCH to the addresses in hx-post, hx-put and
+// hx-patch attributes, which presses the buttons of a page that uses htmx. A
+// page that runs in a browser can send anything.
+func readOnly(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
 }
 
 func newLimiter(perSecond float64) *rate.Limiter {
@@ -278,6 +290,9 @@ func (g *Gate) Do(req *http.Request, rawURL string, hooks Hooks) (*http.Response
 	}
 	if req.Header.Get("Upgrade") != "" {
 		return block(BlockWebSocket, "protocol upgrades are not supported")
+	}
+	if !g.cfg.AllowWrites && !readOnly(req.Method) {
+		return block(BlockWrite, req.Method)
 	}
 	if hooks.OnlyNew != nil && !hooks.OnlyNew[u.Normalized] && g.Opened(u) {
 		return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}, nil

@@ -53,7 +53,7 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.Host + r.URL.Path {
 	case "example.test/":
 		html(`<a href="/login">l</a> <a href="/search?q=a&page=2">s</a> <a href="/private/keys">p</a>
-			<a href="/cb?access_token=SUPERSECRET&state=1">cb</a> <a href="/go">redirect</a>
+			<a href="/cb?access_token=SUPERSECRET&state=1">cb</a> <a href="/go">redirect</a> <a href="/buttons">b</a>
 			<a href="https://api.example.test/v1/users?id=7">api</a> <a href="https://admin.example.test/dashboard">adm</a>
 			<a href="https://out.test/offsite">out</a> <a href="https://shop.other.test/cart">shop</a>
 			<script src="/static/app.js"></script> <script src="https://cdn.test/lib.js"></script>`)
@@ -62,6 +62,8 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "example.test/static/app.js":
 		w.Header().Set("Content-Type", "application/javascript")
 		io.WriteString(w, `fetch("/api/v2/profile");var u="https://api.example.test/v1/accounts";`+"\nvar key=\""+leakedKey+"\",billing=\"http://billing.corp:8080/api\",dev=\"dev-api.example.test\";")
+	case "example.test/buttons": // Katana presses these
+		html(`<button hx-post="/account/close">x</button> <button hx-put="settings/reset">y</button>`)
 	case "example.test/robots.txt":
 		io.WriteString(w, "User-agent: *\nDisallow: /from-robots\n")
 	case "api.example.test/":
@@ -293,8 +295,11 @@ func TestRealTools(t *testing.T) {
 			strings.HasPrefix(h, "example.test/private") {
 			t.Errorf("out-of-scope request reached the site: %s", h)
 		}
+		if h == "example.test/account/close" || h == "example.test/settings/reset" {
+			t.Errorf("a button was pressed: %s", h)
+		}
 	}
-	for _, h := range []string{"example.test/robots.txt", "api.example.test/v1/orders", "api.example.test/v1/users", "api.example.test/v1/deep"} {
+	for _, h := range []string{"example.test/robots.txt", "api.example.test/v1/orders", "api.example.test/v1/users", "api.example.test/v1/deep", "example.test/buttons"} {
 		if s.hits[h] == 0 {
 			t.Errorf("%s was never requested", h)
 		}
@@ -345,6 +350,7 @@ func TestRealTools(t *testing.T) {
 	}
 	all := read(t, rep.Output, "_all", "urls.txt")
 	for _, want := range []string{"http://example.test/old/report.php?id=1", "https://api.example.test/v1/users?id=7", "https://example.test/from-robots",
+		"https://example.test/account/close", "https://example.test/settings/reset",
 		"https://example.test/cb?access_token=REDACTED&state=1", "https://example.test/static/app.js"} {
 		if !strings.Contains(all, want+"\n") {
 			t.Errorf("missing %s", want)
