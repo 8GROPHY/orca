@@ -10,12 +10,12 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"orca/internal/adapter"
-	"orca/internal/engine"
-	"orca/internal/export"
-	"orca/internal/model"
-	"orca/internal/store"
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/adapter"
+	"github.com/8GROPHY/orca/internal/engine"
+	"github.com/8GROPHY/orca/internal/export"
+	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/store"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 func (a *app) jobsCmd() *cobra.Command {

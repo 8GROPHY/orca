@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"orca/internal/model"
+	"github.com/8GROPHY/orca/internal/model"
 )
 
 // Errors callers can test for.

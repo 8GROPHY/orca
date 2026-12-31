@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"orca/internal/adapter"
-	"orca/internal/model"
-	"orca/internal/proxy"
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/adapter"
+	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/proxy"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 // runTask executes a claimed task and records its outcome. It returns an

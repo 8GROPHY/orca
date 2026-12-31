@@ -17,11 +17,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"orca/internal/config"
-	"orca/internal/store"
+	"github.com/8GROPHY/orca/internal/config"
+	"github.com/8GROPHY/orca/internal/store"
 )
 
-// Version is set at build time with -ldflags "-X orca/internal/cli.Version=…".
+// Version is set at build time with -ldflags "-X github.com/8GROPHY/orca/internal/cli.Version=…".
 var Version = "0.1.0-dev"
 
 // Exit codes. Documented in docs/SPEC.md section 11.

@@ -12,15 +12,15 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"orca/internal/adapter"
-	"orca/internal/config"
-	"orca/internal/engine"
-	"orca/internal/export"
-	"orca/internal/model"
-	"orca/internal/scope"
-	"orca/internal/store"
-	"orca/internal/target"
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/adapter"
+	"github.com/8GROPHY/orca/internal/config"
+	"github.com/8GROPHY/orca/internal/engine"
+	"github.com/8GROPHY/orca/internal/export"
+	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/scope"
+	"github.com/8GROPHY/orca/internal/store"
+	"github.com/8GROPHY/orca/internal/target"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 // outputFlags are shared by recon, jobs resume and results export.

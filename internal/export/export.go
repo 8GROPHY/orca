@@ -17,10 +17,10 @@ import (
 	"slices"
 	"strings"
 
-	"orca/internal/config"
-	"orca/internal/model"
-	"orca/internal/store"
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/config"
+	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/store"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 // Formats that can be selected.

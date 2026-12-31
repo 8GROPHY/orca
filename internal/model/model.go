@@ -4,7 +4,7 @@ package model
 import (
 	"time"
 
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 // JobState is the lifecycle state of a run.

@@ -20,7 +20,7 @@ import (
 	"sync"
 	"testing"
 
-	"orca/internal/cli"
+	"github.com/8GROPHY/orca/internal/cli"
 )
 
 const loopback = "127.77.0.1"

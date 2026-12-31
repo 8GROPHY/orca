@@ -4,7 +4,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 func policy(t *testing.T, include, exclude []string) *Policy {

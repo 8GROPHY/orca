@@ -270,11 +270,13 @@ programs:
 You need [Go](https://go.dev/dl/) 1.26 or later and Git. ORCA itself needs no C compiler, and Go downloads all libraries.
 
 ```sh
-git clone https://github.com/OWNER/orca.git
+git clone https://github.com/8GROPHY/orca.git
 cd orca
 go build -o orca ./cmd/orca          # on Windows: go build -o orca.exe ./cmd/orca
 ./orca version
 ```
+
+With Go installed, you can also skip the clone: `go install github.com/8GROPHY/orca/cmd/orca@latest`. This needs the repository to be public.
 
 `make build` does the same and stamps the version. To build for another system:
 

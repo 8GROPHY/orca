@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"orca/internal/model"
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 func open(t *testing.T) (*SQLite, string) {

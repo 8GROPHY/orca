@@ -16,8 +16,8 @@ import (
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
-	"orca/internal/model"
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 // SQLite is the standalone Store. Writes go through one connection because

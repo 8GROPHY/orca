@@ -9,7 +9,7 @@ import (
 	"path"
 	"strings"
 
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 // Rule is one parsed scope rule.

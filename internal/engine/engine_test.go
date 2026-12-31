@@ -20,13 +20,13 @@ import (
 	"testing"
 	"time"
 
-	"orca/internal/adapter"
-	"orca/internal/config"
-	"orca/internal/export"
-	"orca/internal/model"
-	"orca/internal/scope"
-	"orca/internal/store"
-	"orca/internal/target"
+	"github.com/8GROPHY/orca/internal/adapter"
+	"github.com/8GROPHY/orca/internal/config"
+	"github.com/8GROPHY/orca/internal/export"
+	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/scope"
+	"github.com/8GROPHY/orca/internal/store"
+	"github.com/8GROPHY/orca/internal/target"
 )
 
 // fakeRunner fetches the seed through the scope proxy like a crawler would

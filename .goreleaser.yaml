@@ -7,7 +7,7 @@ builds:
     binary: orca
     env: [CGO_ENABLED=0]
     flags: [-trimpath]
-    ldflags: ["-s -w -X orca/internal/cli.Version={{ .Version }}"]
+    ldflags: ["-s -w -X github.com/8GROPHY/orca/internal/cli.Version={{ .Version }}"]
     mod_timestamp: "{{ .CommitTimestamp }}"
     goos: [linux, windows, darwin]
     goarch: [amd64, arm64]

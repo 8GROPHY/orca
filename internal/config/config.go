@@ -23,7 +23,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 // Layouts for exported results.

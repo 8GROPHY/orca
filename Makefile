@@ -1,5 +1,5 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//')
-LDFLAGS := -s -w -X orca/internal/cli.Version=$(or $(VERSION),dev)
+LDFLAGS := -s -w -X github.com/8GROPHY/orca/internal/cli.Version=$(or $(VERSION),dev)
 
 .PHONY: build test race lint e2e tools licenses snapshot
 

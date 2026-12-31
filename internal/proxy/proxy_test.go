@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"orca/internal/model"
-	"orca/internal/scope"
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/scope"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 type record struct {

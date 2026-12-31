@@ -9,8 +9,8 @@ import (
 	"io"
 	"strings"
 
-	"orca/internal/model"
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 // Kinds of target.

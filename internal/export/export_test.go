@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"orca/internal/model"
-	"orca/internal/store"
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/store"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 func dataset(t *testing.T, state model.JobState, entries ...string) (*store.SQLite, model.Job) {

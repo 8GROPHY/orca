@@ -19,9 +19,9 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"orca/internal/model"
-	"orca/internal/scope"
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/scope"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 // Reasons a request was refused.

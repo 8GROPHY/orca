@@ -12,12 +12,12 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"orca/internal/config"
-	"orca/internal/engine"
-	"orca/internal/model"
-	"orca/internal/scope"
-	"orca/internal/store"
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/config"
+	"github.com/8GROPHY/orca/internal/engine"
+	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/scope"
+	"github.com/8GROPHY/orca/internal/store"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 func (a *app) programCmd() *cobra.Command {

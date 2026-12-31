@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"orca/internal/urlx"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 // maxBody bounds one response. GoSpider reads bodies without any limit.
