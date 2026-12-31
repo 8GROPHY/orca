@@ -166,7 +166,7 @@ func TestSubdomainList(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := map[string]int{"crawled": 4, "no_answer": 2, "no_address": 1}; !maps.Equal(rep.Hosts, want) {
-		t.Errorf("hosts %v, want %v\n%s", rep.Hosts, want, read(t, rep.Output, "hosts.jsonl"))
+		t.Errorf("hosts %v, want %v\n%s", rep.Hosts, want, read(t, rep.Output, "hosts.txt"))
 	}
 	for p, want := range map[string]string{
 		"example.test/example.test":     "https://example.test/login",
@@ -178,7 +178,7 @@ func TestSubdomainList(t *testing.T) {
 		}
 	}
 	// A linked subdomain that is not on the list is recorded, never requested.
-	if !strings.Contains(read(t, rep.Output, "out-of-scope.jsonl"), "https://admin.example.test/dashboard") {
+	if !strings.Contains(read(t, rep.Output, "out-of-scope.txt"), "https://admin.example.test/dashboard\n") {
 		t.Error("the unlisted subdomain was not recorded")
 	}
 	s.mu.Lock()
@@ -201,7 +201,7 @@ func TestRealTools(t *testing.T) {
 		t.Fatal("scope add failed")
 	}
 	code, out := run("example.test\nhttps://shop.other.test/\nhttps://out.test/\n", "--json", "recon", "--program", "acme",
-		"--input", "-", "--profile", "e2e", "--tree")
+		"--input", "-", "--profile", "e2e", "--tree", "--format", "txt,jsonl")
 	// No archive answers for other.test, which must not pass for a clean result.
 	if code != 3 {
 		t.Fatalf("recon exit code %d, want 3 (partially completed)", code)
@@ -238,7 +238,7 @@ func TestRealTools(t *testing.T) {
 		}
 	}
 	// Scenario 2: one record for a URL found by all three tools.
-	n := 0
+	n, records := 0, 0
 	for line := range strings.Lines(read(t, rep.Output, "_all", "urls.jsonl")) {
 		var r struct {
 			URL      string
@@ -248,6 +248,7 @@ func TestRealTools(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
 			t.Fatal(err)
 		}
+		records++
 		if r.URL == "https://example.test/login" {
 			n++
 			if !slices.Equal(r.Sources, []string{"gospider", "katana", "urlfinder"}) || len(r.Observed) == 0 || r.Observed[0].Status != 200 {
@@ -257,6 +258,18 @@ func TestRealTools(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("login appears %d times", n)
+	}
+	// The same run as .json files only.
+	code, out = run("", "results", "export", "--run", rep.Run, "--format", "json", "--output-dir", t.TempDir())
+	if code != 0 {
+		t.Fatalf("export exit code %d", code)
+	}
+	var array []struct{ URL string }
+	if err := json.Unmarshal([]byte(read(t, strings.TrimSpace(out), "urls.json")), &array); err != nil || len(array) != records || records == 0 {
+		t.Errorf("urls.json has %d records, urls.jsonl %d: %v", len(array), records, err)
+	}
+	if txt, _ := filepath.Glob(filepath.Join(strings.TrimSpace(out), "*.txt")); len(txt) > 0 {
+		t.Errorf("--format json wrote %q", txt)
 	}
 	all := read(t, rep.Output, "_all", "urls.txt")
 	for _, want := range []string{"http://example.test/old/report.php?id=1", "https://api.example.test/v1/users?id=7", "https://example.test/from-robots",

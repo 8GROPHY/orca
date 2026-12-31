@@ -2,8 +2,11 @@ package export
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/8GROPHY/orca/internal/adapter"
 	"github.com/8GROPHY/orca/internal/model"
@@ -33,6 +36,19 @@ type Host struct {
 	Detail     string `json:"detail,omitempty"`
 	URLs       int64  `json:"urls"`
 	Discovered bool   `json:"discovered,omitempty"` // found by the run, not part of the input
+}
+
+var hostColumns = []string{"host", "status", "urls", "detail", "discovered"}
+
+func (h Host) cells() []string {
+	return []string{h.Host, h.Status, strconv.FormatInt(h.URLs, 10), h.Detail, strconv.FormatBool(h.Discovered)}
+}
+
+// line is tab-separated, starting with the host, so the file can also be used
+// as an input list.
+func (h Host) line() string {
+	detail := strings.Join(strings.Fields(h.Detail), " ")
+	return strings.TrimSpace(fmt.Sprintf("%s\t%s\t%d\t%s", h.Host, h.Status, h.URLs, detail))
 }
 
 // Hosts reports the outcome of every host a run was pointed at or scheduled

@@ -23,23 +23,52 @@ import (
 	"github.com/8GROPHY/orca/internal/urlx"
 )
 
+// formatList is the value of --format. It rejects unknown formats while the
+// command line is read, before anything runs.
+type formatList []string
+
+func (l *formatList) Set(s string) error {
+	f, err := export.ParseFormats(append(slices.Clone(*l), strings.Split(s, ",")...))
+	if err == nil {
+		*l = f
+	}
+	return err
+}
+func (l *formatList) String() string { return strings.Join(*l, ",") }
+func (l *formatList) Type() string   { return "formats" }
+
 // outputFlags are shared by recon, jobs resume and results export.
 type outputFlags struct {
 	dir, layout string
 	tree        bool
+	formats     formatList
 	secrets     bool
+	noExport    bool
 }
 
-func (o *outputFlags) register(cmd *cobra.Command) {
+func (o *outputFlags) register(cmd *cobra.Command, defaultFormats string) {
 	f := cmd.Flags()
+	f.Var(&o.formats, "format", "result file formats, separated by commas: "+strings.Join(export.Formats, ", ")+" (default: "+defaultFormats+")")
 	f.StringVar(&o.dir, "output-dir", "", "directory for results (default from configuration: results)")
 	f.StringVar(&o.layout, "output-layout", "", "flat or tree")
-	f.BoolVar(&o.tree, "tree", false, "same as --output-layout tree")
+	f.BoolVar(&o.tree, "tree", false, "same as --output-layout tree; works with every format")
 	f.BoolVar(&o.secrets, "include-secrets", false, "write credentials and sensitive parameter values in plain text")
 }
 
+// registerNoExport adds --no-export, for commands that also do other work.
+func (o *outputFlags) registerNoExport(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&o.noExport, "no-export", false, "store results without writing files")
+}
+
 func (o *outputFlags) options(c config.Config) (export.Options, error) {
-	out := export.Options{Dir: c.Output.Dir, Layout: c.Output.Layout, ByTool: c.Output.ByTool, IncludeSecrets: o.secrets}
+	out := export.Options{Dir: c.Output.Dir, Layout: c.Output.Layout, ByTool: c.Output.ByTool, IncludeSecrets: o.secrets,
+		Formats: export.DefaultFormats}
+	if len(o.formats) > 0 {
+		if o.noExport {
+			return out, usageError("--format conflicts with --no-export, which writes no files")
+		}
+		out.Formats = o.formats
+	}
 	if o.dir != "" {
 		out.Dir = o.dir
 	}
@@ -58,6 +87,18 @@ func (o *outputFlags) options(c config.Config) (export.Options, error) {
 	return out, nil
 }
 
+// outputArgs accepts no arguments. It explains the likely mistake of writing
+// "--format txt json".
+func outputArgs(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	if _, err := export.ParseFormats(args[:1]); err == nil {
+		return usageError("unexpected argument %q; separate formats with commas, as in --format txt,json", args[0])
+	}
+	return &exitError{exitUsage, cobra.NoArgs(cmd, args)}
+}
+
 func (a *app) reconCmd() *cobra.Command {
 	var (
 		program, profileName string
@@ -68,19 +109,23 @@ func (a *app) reconCmd() *cobra.Command {
 		timeout              time.Duration
 		subdomains, headless bool
 		addToScope           bool
-		noExport             bool
 		of                   outputFlags
 	)
 	cmd := &cobra.Command{
-		Use: "recon", Short: "Discover URLs and endpoints of authorized targets", Args: cobra.NoArgs,
+		Use: "recon", Short: "Discover URLs and endpoints of authorized targets", Args: outputArgs,
 		Long: `Discover URLs and endpoints of authorized targets.
 
 Targets come from --target and --input. An input file has one domain, subdomain
 or URL per line; every one of them is crawled and gets its own results.
 
 Without --program, ORCA creates a program whose scope is exactly the targets
-you supplied. Other hosts that turn up are recorded, but never requested.`,
+you supplied. Other hosts that turn up are recorded, but never requested.
+
+Results are written as .txt files. Use --format to choose other formats; only
+the ones you name are written.`,
 		Example: `  orca recon --input subdomains.txt --tree
+  orca recon --input subdomains.txt --tree --format json
+  orca recon --target example.com --format txt,json
   subfinder -d example.com -silent | orca recon --input - --tree
   orca recon --program example-program --input targets.txt --tree
   orca recon --target example.com --tools katana --include-subdomains`,
@@ -148,7 +193,7 @@ you supplied. Other hosts that turn up are recorded, but never requested.`,
 				e := a.engine(s, runner)
 				job, checked, err := e.Create(ctx, engine.Request{Program: prog, ProfileName: profileName,
 					Profile: p.Capped(a.cfg.Programs[prog.Name]), Resolve: a.cfg.Resolve, Targets: ts})
-				a.reportRejected(prog, checked)
+				a.reportRejected(prog, checked, of.noExport, opts.Formats)
 				if errors.Is(err, engine.ErrNoTargets) {
 					return &exitError{exitScope, err}
 				}
@@ -158,14 +203,14 @@ you supplied. Other hosts that turn up are recorded, but never requested.`,
 				if !a.json {
 					fmt.Fprintf(a.err, "Started %s for program %s (profile %s, scope revision %d)\n", job.ID, prog.Name, profileName, job.ScopeRevision)
 				}
-				return a.runJob(ctx, s, e, job, opts, noExport)
+				return a.runJob(ctx, s, e, job, opts, of.noExport)
 			})
 		},
 	}
 	f := cmd.Flags()
 	f.StringVar(&program, "program", "", "program whose scope applies (default: one that covers exactly the targets)")
 	f.StringArrayVar(&targets, "target", nil, "domain, subdomain or URL (repeatable)")
-	f.StringArrayVar(&inputs, "input", nil, "file with one target per line, an ORCA urls.jsonl, or - for standard input (repeatable)")
+	f.StringArrayVar(&inputs, "input", nil, "file with one target per line, a urls or hosts file from ORCA (.txt or .jsonl), or - for standard input (repeatable)")
 	f.StringVar(&profileName, "profile", "", "quick, standard, deep or a custom profile")
 	f.StringSliceVar(&tools, "tools", nil, "comma-separated tools: "+strings.Join(adapter.Names(), ", "))
 	f.IntVar(&depth, "depth", 0, "crawl depth")
@@ -175,8 +220,8 @@ you supplied. Other hosts that turn up are recorded, but never requested.`,
 	f.BoolVar(&headless, "headless", false, "let Katana drive an installed Chrome")
 	f.BoolVar(&subdomains, "include-subdomains", false, "when creating a program or with --add-to-scope: also authorize all subdomains of the targets")
 	f.BoolVar(&addToScope, "add-to-scope", false, "authorize the targets in a program that already exists; its exclusions still win")
-	f.BoolVar(&noExport, "no-export", false, "store results without writing files")
-	of.register(cmd)
+	of.register(cmd, "txt")
+	of.registerNoExport(cmd)
 	return cmd
 }
 
@@ -347,9 +392,9 @@ func targetRules(ts []model.Target, subdomains bool, current []model.ScopeRule) 
 	return out, nil
 }
 
-func (a *app) reportRejected(p model.Program, ts []model.Target) {
+func (a *app) reportRejected(p model.Program, ts []model.Target, noExport bool, formats []string) {
 	if a.json {
-		return // manifest.json lists every target
+		return // the results list them
 	}
 	n, missing := 0, 0
 	for _, t := range ts {
@@ -364,7 +409,13 @@ func (a *app) reportRejected(p model.Program, ts []model.Target) {
 		}
 	}
 	if n > 10 {
-		fmt.Fprintf(a.err, "Skipped %d more targets; manifest.json lists all of them.\n", n-10)
+		where := "manifest.json, which orca results export --format json writes,"
+		if !noExport && slices.Contains(formats, "json") {
+			where = "manifest.json"
+		} else if !noExport && slices.Contains(formats, "txt") {
+			where = "summary.txt"
+		}
+		fmt.Fprintf(a.err, "Skipped %d more targets; %s lists all of them.\n", n-10, where)
 	}
 	if missing > 0 {
 		fmt.Fprintf(a.err, "Program %s does not include %d of your targets. If you are authorized to test them, run again with --add-to-scope.\n", p.Name, missing)
@@ -422,12 +473,13 @@ func seedLabel(t model.Task) string {
 }
 
 type runReport struct {
-	Run    string         `json:"run"`
-	State  model.JobState `json:"state"`
-	Output string         `json:"output,omitempty"`
-	Hosts  map[string]int `json:"host_status"` // number of hosts by outcome; see hosts.jsonl
-	Stats  model.JobStats `json:"stats"`
-	Error  string         `json:"error,omitempty"`
+	Run     string         `json:"run"`
+	State   model.JobState `json:"state"`
+	Output  string         `json:"output,omitempty"`
+	Formats []string       `json:"formats,omitempty"`
+	Hosts   map[string]int `json:"host_status"` // number of hosts by outcome; the hosts file has each one
+	Stats   model.JobStats `json:"stats"`
+	Error   string         `json:"error,omitempty"`
 }
 
 // report collects a stored run's statistics.
@@ -466,6 +518,8 @@ func (a *app) runJob(ctx context.Context, s store.Store, e *engine.Engine, job m
 	if !noExport {
 		if rep.Output, err = export.Write(ctx, s, job, opts); err != nil {
 			runErr = errors.Join(runErr, fmt.Errorf("results are stored, but the export failed: %w", err))
+		} else {
+			rep.Formats = opts.Formats
 		}
 	}
 	if runErr != nil {
@@ -525,6 +579,7 @@ func (a *app) printReport(r runReport) {
 	fmt.Fprintf(w, "  Out of scope  %d URLs recorded, not crawled\n", st.OutOfScope)
 	if r.Output != "" {
 		fmt.Fprintf(w, "  Results       %s\n", r.Output)
+		fmt.Fprintf(w, "  Format        %s\n", strings.Join(r.Formats, ", "))
 	}
 	switch r.State {
 	case model.JobPaused:

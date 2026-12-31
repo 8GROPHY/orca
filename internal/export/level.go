@@ -2,7 +2,6 @@ package export
 
 import (
 	"bufio"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"os"
@@ -100,78 +99,62 @@ func (e *endpoint) merge(r *record) {
 	e.LastSeen = max(e.LastSeen, r.LastSeen)
 }
 
+var urlColumns = []string{"url", "scheme", "host", "port", "registered_domain", "path", "params", "extension",
+	"sources", "observed_statuses", "first_seen", "last_seen"}
+
+func (r *record) cells() []string {
+	var st []string
+	for _, o := range r.Observed {
+		st = append(st, strconv.Itoa(o.Status))
+	}
+	return []string{r.URL, r.Scheme, r.Host, strconv.Itoa(r.Port), r.RegisteredDomain, r.Path, strings.Join(r.Params, " "),
+		r.Extension, strings.Join(r.Sources, " "), strings.Join(slices.Compact(st), " "), r.FirstSeen, r.LastSeen}
+}
+
 // level writes the files of one directory level.
 type level struct {
-	urls, js, params, jsonl, endpoints, array *file
-	csvFile                                   *file
-	csv                                       *csv.Writer
-	cur                                       *endpoint
-	n                                         int
+	urls       *list
+	endpoints  *list // JSON formats only
+	js, params *file // text only
+	cur        *endpoint
 }
 
 func newLevel(dir string, o Options) (*level, error) {
 	l := &level{}
-	var errs []error
-	open := func(format, name string) *file {
-		if !slices.Contains(o.Formats, format) {
-			return nil
+	var err error
+	l.urls, err = newList(dir, "urls", o.Formats, urlColumns)
+	if f := only(o.Formats, "json", "jsonl"); err == nil && len(f) > 0 {
+		l.endpoints, err = newList(dir, "endpoints", f, nil)
+	}
+	if slices.Contains(o.Formats, "txt") {
+		if err == nil {
+			l.js, err = create(filepath.Join(dir, "javascript.txt"))
 		}
-		f, err := create(filepath.Join(dir, name))
-		errs = append(errs, err)
-		return f
+		if err == nil {
+			l.params, err = create(filepath.Join(dir, "parameterized.txt"))
+		}
 	}
-	l.urls, l.js, l.params = open("txt", "urls.txt"), open("txt", "javascript.txt"), open("txt", "parameterized.txt")
-	l.jsonl, l.endpoints = open("jsonl", "urls.jsonl"), open("jsonl", "endpoints.jsonl")
-	l.array, l.csvFile = open("json", "urls.json"), open("csv", "urls.csv")
-	if err := errors.Join(errs...); err != nil {
+	if err != nil {
 		return nil, errors.Join(err, l.closeFiles())
-	}
-	if l.csvFile != nil {
-		l.csv = csv.NewWriter(l.csvFile.w)
-		return l, l.csv.Write([]string{"url", "scheme", "host", "port", "registered_domain", "path", "params", "extension",
-			"sources", "observed_statuses", "first_seen", "last_seen"})
 	}
 	return l, nil
 }
 
 func (l *level) add(r *record) error {
-	var errs []error
-	if l.urls != nil {
-		errs = append(errs, l.urls.uniqueLine(r.endpointKey, r.URL))
-		if r.js {
-			errs = append(errs, l.js.uniqueLine(r.endpointKey, r.URL))
-		}
-		if len(r.Params) > 0 {
-			errs = append(errs, l.params.uniqueLine(r.endpointKey, r.URL))
-		}
+	errs := []error{l.urls.add(r, r.endpointKey, r.URL, r.cells)}
+	if l.js != nil && r.js {
+		errs = append(errs, l.js.uniqueLine(r.endpointKey, r.URL))
 	}
-	if l.jsonl != nil {
-		errs = append(errs, l.jsonl.json(r))
+	if l.params != nil && len(r.Params) > 0 {
+		errs = append(errs, l.params.uniqueLine(r.endpointKey, r.URL))
+	}
+	if l.endpoints != nil {
 		if l.cur == nil || l.cur.Endpoint != r.endpointKey {
 			errs = append(errs, l.flushEndpoint())
 			l.cur = &endpoint{Endpoint: r.endpointKey, Host: r.Host, RegisteredDomain: r.RegisteredDomain, Path: r.Path, Params: []string{}}
 		}
 		l.cur.merge(r)
 	}
-	if l.array != nil {
-		sep := ",\n"
-		if l.n == 0 {
-			sep = "[\n"
-		}
-		_, err := l.array.w.WriteString(sep)
-		b, jerr := marshal(r)
-		_, werr := l.array.w.Write(b)
-		errs = append(errs, err, jerr, werr)
-	}
-	if l.csv != nil {
-		var st []string
-		for _, o := range r.Observed {
-			st = append(st, strconv.Itoa(o.Status))
-		}
-		errs = append(errs, l.csv.Write([]string{r.URL, r.Scheme, r.Host, strconv.Itoa(r.Port), r.RegisteredDomain, r.Path,
-			strings.Join(r.Params, " "), r.Extension, strings.Join(r.Sources, " "), strings.Join(slices.Compact(st), " "), r.FirstSeen, r.LastSeen}))
-	}
-	l.n++
 	return errors.Join(errs...)
 }
 
@@ -179,32 +162,21 @@ func (l *level) flushEndpoint() error {
 	if l.cur == nil {
 		return nil
 	}
-	return l.endpoints.json(l.cur)
+	return l.endpoints.add(l.cur, "", "", nil)
 }
 
 func (l *level) close() error {
-	var errs []error
-	if l.jsonl != nil {
-		errs = append(errs, l.flushEndpoint())
-	}
-	if l.array != nil {
-		end := "\n]\n"
-		if l.n == 0 {
-			end = "[]\n"
-		}
-		_, err := l.array.w.WriteString(end)
-		errs = append(errs, err)
-	}
-	if l.csv != nil {
-		l.csv.Flush()
-		errs = append(errs, l.csv.Error())
-	}
-	return errors.Join(append(errs, l.closeFiles())...)
+	return errors.Join(l.flushEndpoint(), l.closeFiles())
 }
 
 func (l *level) closeFiles() error {
 	var errs []error
-	for _, f := range []*file{l.urls, l.js, l.params, l.jsonl, l.endpoints, l.array, l.csvFile} {
+	for _, f := range []*list{l.urls, l.endpoints} {
+		if f != nil {
+			errs = append(errs, f.close())
+		}
+	}
+	for _, f := range []*file{l.js, l.params} {
 		if f != nil {
 			errs = append(errs, f.close())
 		}

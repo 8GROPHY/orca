@@ -115,9 +115,12 @@ func (a *app) jobsCmd() *cobra.Command {
 	}
 
 	var of outputFlags
-	var noExport bool
 	resume := &cobra.Command{
 		Use: "resume RUN_ID", Short: "Continue an interrupted run or retry failed tasks", Args: cobra.ExactArgs(1),
+		Long: `Continue an interrupted run or retry failed tasks.
+
+Without --format, the results keep the formats that the run already has in the
+output directory, or are written as .txt files when there are none.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			opts, err := of.options(a.cfg)
@@ -128,6 +131,11 @@ func (a *app) jobsCmd() *cobra.Command {
 				j, err := s.Job(ctx, args[0])
 				if err != nil {
 					return err
+				}
+				if len(of.formats) == 0 {
+					if earlier := export.EarlierFormats(opts.Dir, j); len(earlier) > 0 {
+						opts.Formats = earlier
+					}
 				}
 				tasks, err := s.Tasks(ctx, j.Seq)
 				if err != nil {
@@ -143,12 +151,12 @@ func (a *app) jobsCmd() *cobra.Command {
 				if err != nil {
 					return &exitError{exitUsage, err}
 				}
-				return a.runJob(ctx, s, a.engine(s, runner), j, opts, noExport)
+				return a.runJob(ctx, s, a.engine(s, runner), j, opts, of.noExport)
 			})
 		},
 	}
-	of.register(resume)
-	resume.Flags().BoolVar(&noExport, "no-export", false, "store results without writing files")
+	of.register(resume, "the formats the run already has, or txt")
+	of.registerNoExport(resume)
 	return group("jobs", "Inspect and control runs", list, status, cancel, resume)
 }
 
@@ -186,10 +194,11 @@ func (a *app) resultsCmd() *cobra.Command {
 	}
 
 	var of outputFlags
-	var formats []string
 	var force bool
 	exp := &cobra.Command{
-		Use: "export", Short: "Write a run's results from storage", Args: cobra.NoArgs,
+		Use: "export", Short: "Write a run's results from storage", Args: outputArgs,
+		Example: `  orca results export --run RUN_ID --format json --output-dir ./exports
+  orca results export --run RUN_ID --format txt,csv --parameterized --output-dir ./parameters`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts, err := of.options(a.cfg)
 			if err != nil {
@@ -198,12 +207,7 @@ func (a *app) resultsCmd() *cobra.Command {
 			if err := normalize(); err != nil {
 				return err
 			}
-			for _, f := range formats {
-				if !slices.Contains(export.Formats, f) {
-					return usageError("unknown format %q (available: %s)", f, strings.Join(export.Formats, ", "))
-				}
-			}
-			opts.Formats, opts.Filter, opts.Force = formats, filter, force
+			opts.Filter, opts.Force = filter, force
 			return a.withStore(cmd.Context(), func(s store.Store) error {
 				j, err := s.Job(cmd.Context(), run)
 				if err != nil {
@@ -222,8 +226,7 @@ func (a *app) resultsCmd() *cobra.Command {
 		},
 	}
 	filters(exp)
-	of.register(exp)
-	exp.Flags().StringSliceVar(&formats, "format", export.DefaultFormats, "comma-separated formats: "+strings.Join(export.Formats, ", "))
+	of.register(exp, "txt")
 	exp.Flags().BoolVar(&force, "force", false, "replace an earlier export of the same run")
 
 	tree := &cobra.Command{

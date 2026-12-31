@@ -266,28 +266,37 @@ Precedence, lowest to highest: built-in defaults, config file, `ORCA_*` environm
 | `orca coordinator start`, `worker start`, `workers list` | **[P2]** |
 | `orca results diff` | **[P4]** |
 
-Every command accepts `--json`. Exit codes: 0 success, 1 failure, 2 usage or configuration error, 3 partially completed, 4 target refused by scope, 130 interrupted.
+Every command accepts `--json`, which prints its own output as JSON. Result files are chosen with `--format` (section 12). Exit codes: 0 success, 1 failure, 2 usage or configuration error, 3 partially completed, 4 target refused by scope, 130 interrupted.
 
 ## 12. Output layout
+
+Two independent choices shape the output. The layout decides the folders, and the format decides the files in them.
 
 Tree layout follows the requested structure. Flat layout writes the same files as the run-level `_all` directory directly into the run directory.
 
 ```
 results/<program>/<run>/
-  manifest.json  summary.json  hosts.jsonl  out-of-scope.jsonl
-  _all/                  urls.txt urls.jsonl endpoints.jsonl javascript.txt
-                         parameterized.txt urls.tree.txt urls.tree.json
+  <files about the run>
+  _all/                  <result files>
   <registered domain>/
-    _all/                same files
-    <host>/              same files
+    _all/                <result files>
+    <host>/              <result files>
       by-tool/<tool>.txt
 ```
 
-- **Accounted for:** `hosts.jsonl` has one line for every target host, with its outcome, the reason if it was not crawled, and its number of URLs.
+| `--format` | Result files | Files about the run |
+|---|---|---|
+| `txt` (default) | `urls.txt` `urls.tree.txt` `javascript.txt` `parameterized.txt` `by-tool/` | `summary.txt` `hosts.txt` `out-of-scope.txt` |
+| `json` | `urls.json` `urls.tree.json` `endpoints.json` | `manifest.json` `summary.json` `hosts.json` `out-of-scope.json` |
+| `jsonl` | `urls.jsonl` `endpoints.jsonl` | `hosts.jsonl` `out-of-scope.jsonl` |
+| `csv` | `urls.csv` | `hosts.csv` `out-of-scope.csv` |
+
+- **Only what was asked for:** every file has the extension of a selected format. The one exception is `.orca-run`, a marker with the run ID, state and formats. It lets ORCA recognize its own directories, and lets `jobs resume` keep a run's formats.
+- **Accounted for:** the `hosts` file has one entry for every target host, with its outcome, the reason if it was not crawled, and its number of URLs.
 - **Deterministic:** the store is read in a total order, and output contains no export timestamp. Exporting the same run twice gives identical bytes.
 - **Atomic:** files are built in a staging directory that is renamed into place. An existing run directory is never replaced without `--force`.
 - **Safe names:** directory names come from validated A-label hosts. Reserved names, over-long names and IPv6 literals get a hash suffix.
-- **Honest:** `manifest.json` carries the job state and `complete: false` for interrupted runs, plus a SHA-256 for each file.
+- **Honest:** `summary.txt`, `summary.json` and `.orca-run` carry the job state and mark interrupted runs. `manifest.json` adds the settings, the targets and a SHA-256 for each file.
 - **Redacted:** passwords in URLs and values of sensitive parameters are replaced by `REDACTED` unless `--include-secrets` is given.
 
 ## 13. Security model

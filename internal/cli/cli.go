@@ -105,7 +105,7 @@ func (a *app) root() *cobra.Command {
 	pf.StringVar(&a.configPath, "config", "", "configuration file (default $ORCA_CONFIG)")
 	pf.StringVar(&a.dataDir, "data-dir", "", "database directory")
 	pf.StringVar(&a.logLevel, "log-level", "", "debug, info, warn or error")
-	pf.BoolVar(&a.json, "json", false, "print machine-readable JSON")
+	pf.BoolVar(&a.json, "json", false, "print JSON on the terminal; to write JSON files, use --format json")
 	root.AddCommand(a.programCmd(), a.scopeCmd(), a.reconCmd(), a.jobsCmd(), a.resultsCmd(), a.doctorCmd(), a.versionCmd())
 	return root
 }
