@@ -14,7 +14,7 @@
 [![Linux, macOS and Windows](https://img.shields.io/badge/runs%20on-Linux%20%7C%20macOS%20%7C%20Windows-3f5662?labelColor=24292e)](#install)
 [![MIT License](https://img.shields.io/badge/license-MIT-c93a20?labelColor=24292e)](LICENSE)
 
-**[Install](#install)** · **[Quick start](#quick-start)** · **[Use cases](#use-cases)** · **[Commands](#commands)** · **[Results](#results)** · **[Output formats](#output-formats)** · **[Security report](#security-report)** · **[Configuration](#configuration)** · **[Roadmap](#roadmap)** · **[Design](docs/SPEC.md)**
+**[Install](#install)** · **[Quick start](#quick-start)** · **[Use cases](#use-cases)** · **[Commands](#commands)** · **[Results](#result-files)** · **[Output formats](#output-formats)** · **[Security report](#security-report)** · **[Configuration](#configuration)** · **[Roadmap](#roadmap)** · **[Design](docs/SPEC.md)**
 
 </div>
 
