@@ -27,7 +27,7 @@ func policy(t *testing.T, include, exclude []string) *Policy {
 func TestCheckURL(t *testing.T) {
 	p := policy(t,
 		[]string{"example.com", "*.example.com", "port.test:8443", "https://paths.test/app/", "10.0.0.0/24"},
-		[]string{"admin.example.com", "*.corp.example.com", "https://example.com/Private", "10.0.0.9"})
+		[]string{"admin.example.com", "*.corp.example.com", "https://example.com/Private", "https://example.com/internal*", "10.0.0.9"})
 	for in, want := range map[string]bool{
 		"https://example.com/":                   true,
 		"http://example.com:8080/":               true,
@@ -41,6 +41,10 @@ func TestCheckURL(t *testing.T) {
 		"https://example.com/private":            false,
 		"http://example.com/private/x":           false,
 		"https://example.com/privateer":          true,
+		"https://example.com/internal":           false,
+		"http://example.com/Internal-api/x":      false,
+		"https://example.com/x/../internal.php":  false,
+		"https://example.com/x/internal":         true,
 		"https://example.com/%70rivate":          false,
 		"https://example.com/%2570rivate":        false,
 		"https://example.com//private":           false,
