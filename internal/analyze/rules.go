@@ -48,6 +48,7 @@ type Rule struct {
 	Pattern  string // empty for InStatus
 	Why      string // why the match is worth a look
 	Check    string // what to do about it
+	Kind     string // the kind of internal detail that a match is, if any
 
 	// area reports a matching folder or host once, however many endpoints it
 	// has.
@@ -67,13 +68,21 @@ type Rule struct {
 	// before and after are how far a match can reach from a hint; 0 means the
 	// default.
 	before, after int
+	// ownDomain replaces the hints with the registered domain of the page.
+	ownDomain bool
 	// value is the capture group that holds the interesting part.
 	value int
-	// verify drops matches that are clearly not real. rest is the content that
-	// follows the match.
-	verify func(value string, rest []byte) bool
+	// verify drops matches that are clearly not real.
+	verify func(found) bool
 
 	re *regexp.Regexp
+}
+
+// found is a match in content with its surroundings.
+type found struct {
+	value         string
+	before, after []byte // the content on both sides of the value
+	host          string // of the page
 }
 
 // Grep returns a command that finds the same matches in a file.
@@ -96,6 +105,11 @@ func (r *Rule) Grep() string {
 const (
 	checkSecret = "Find out who issued it and whether it is still valid. Read the program's rules before you use a credential, even to test it."
 	checkParam  = "Change the value and compare the answers."
+	checkInside = "Keep it for later. On its own it is rarely worth a report. ORCA only records it and never contacts it."
+
+	// Words in the names of hosts and folders that are not meant for visitors.
+	testWords     = `(dev|develop|development|stage|staging|stg|test|testing|qa|uat|preprod|sandbox|internal|intranet|legacy)`
+	internalWords = `(_?internal|intranet|private|staff|employees?|backstage|restricted)`
 )
 
 // Rules are all patterns, by priority and then in the order of the report.
@@ -165,6 +179,10 @@ var Rules = compile([]Rule{
 		Pattern: `[?&](cmd|command|exec|execute|eval|sql|expression)=`,
 		Why:     "The name suggests that the value is run or evaluated.",
 		Check:   "Find out what the value does before you change it."},
+	{ID: "internal-area", Title: "Internal area", Priority: Medium, Where: InPath, area: true, Kind: "internal-paths",
+		Pattern: `/` + internalWords + `([/?._-]|$)`,
+		Why:     "The name says that these pages are not meant for everyone.",
+		Check:   "See what answers without a login."},
 	{ID: "server-error", Title: "Server error during the crawl", Priority: Medium, Where: InStatus,
 		Why:   "The server answered an ordinary request with status 500, so it did not expect the input.",
 		Check: "Repeat the request and read the error page for technical details."},
@@ -176,8 +194,8 @@ var Rules = compile([]Rule{
 		Pattern: `[?&]([a-z0-9]+_?)?id=[0-9]+(&|$)|^[^?]*/(users?|accounts?|customers?|orders?|invoices?|members?|profiles?|tickets?|messages?|documents?)/[0-9]+([/?]|$)`,
 		Why:     "Numbered objects need a check that the visitor may see that object.",
 		Check:   "With two test accounts, see whether one can open the other's object."},
-	{ID: "test-host", Title: "Test or internal host", Priority: Low, Where: InPath, area: true, always: true,
-		Pattern: `^[a-z]+://([a-z0-9-]+[.-])*(dev|develop|development|stage|staging|stg|test|testing|qa|uat|preprod|sandbox|internal|intranet|legacy)[0-9]*[.-]`,
+	{ID: "test-host", Title: "Test or internal host", Priority: Low, Where: InPath, area: true, always: true, Kind: "test-hosts",
+		Pattern: `^[a-z]+://([a-z0-9-]+[.-])*` + testWords + `[0-9]*[.-]`,
 		Why:     "Hosts like this often have weaker protection, older versions or test accounts.",
 		Check:   "Compare it with the production host. Make sure that the program covers it."},
 
@@ -229,12 +247,37 @@ var Rules = compile([]Rule{
 		Pattern: `<title>(index of /|directory listing for /)`, hints: []string{"<title>index of /", "<title>directory listing for /"},
 		Why:   "The server lists the files of a folder, including ones that no page links to.",
 		Check: "Look through the list for backups, logs and configuration files."},
-	{ID: "internal-address", Title: "Internal address in a response", Priority: Low, Where: InContent, value: 1,
-		Pattern: `\b((10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}|https?://[a-z0-9.-]+\.(internal|intranet|corp|lan|local))\b`,
-		hints:   []string{"10.", "192.168.", "172.", ".internal", ".intranet", ".corp", ".lan", ".local"}, verify: address,
+	{ID: "internal-path", Title: "Internal path in a response", Priority: Medium, Where: InContent, value: 1, Kind: "internal-paths",
+		Pattern: "[\"'`]((https?://[^/\"'`[:space:]]+)?/([a-z0-9_.{}$:~-]+/)*" + internalWords + "([/_.-][^\"'`[:space:]<>?#]*)?)[\"'`?#]",
+		hints:   []string{"/internal", "/_internal", "/intranet", "/private", "/staff", "/employee", "/backstage", "/restricted"}, verify: ownPath,
+		Why:   "A page or script names a path that is not meant for everyone. The crawlers may not have opened it.",
+		Check: "See whether the path is in scope and what it answers without a login."},
+	{ID: "internal-host", Title: "Internal host in a response", Priority: Low, Where: InContent, value: 2, Kind: "internal-hosts",
+		Pattern: `(^|[^0-9a-z_.$-])(([a-z][a-z0-9+-]*://)?([a-z0-9-]+\.)+(internal|intranet|corp|lan|localdomain|local|private|home\.arpa)\b(:[0-9]{2,5}\b)?(/[0-9a-z_./~%-]*)?|https?://localhost:[0-9]{2,5}(/[0-9a-z_./~%-]*)?)`,
+		hints:   []string{".internal", ".intranet", ".corp", ".lan", ".local", ".private", ".home.arpa", "//localhost:"}, verify: internalHost,
+		Why:   "The name only works inside the network. It shows which systems exist there.",
+		Check: checkInside},
+	{ID: "internal-ip", Title: "Private address in a response", Priority: Low, Where: InContent, value: 2, Kind: "private-addresses",
+		Pattern: `(^|[^0-9a-z_.-])(([a-z][a-z0-9+-]*://)?((10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}|169\.254\.169\.254)\b(:[0-9]{2,5}\b)?(/[0-9a-z_./~%-]*)?)`,
+		hints:   []string{"10.", "192.168.", "172.", "169.254."}, verify: privateAddress,
 		Why:   "It shows how the internal network is built.",
-		Check: "Keep it for later. On its own it is rarely worth a report."},
-	{ID: "cloud-storage", Title: "Cloud storage address in a response", Priority: Low, Where: InContent,
+		Check: checkInside},
+	{ID: "named-test-host", Title: "Test or internal host in a response", Priority: Low, Where: InContent, value: 2, Kind: "test-hosts",
+		Pattern:   `(^|[^0-9a-z_.%-])(([a-z0-9-]+\.)*([a-z0-9]+-)*` + testWords + `[0-9]*(-[a-z0-9]+)*\.([a-z0-9-]+\.)*[a-z][a-z0-9-]+)\b`,
+		ownDomain: true, verify: otherHost,
+		Why:   "Hosts like this often have weaker protection, older versions or test accounts.",
+		Check: "Make sure that the program covers it, and add it to the next scan."},
+	{ID: "server-path", Title: "File path of the server in a response", Priority: Low, Where: InContent, caseSensitive: true, value: 2, Kind: "server-paths",
+		Pattern: `(^|["'=(:>,[:space:]]|file://)((/var/(www|lib|log|opt|task)|/srv|/opt|/etc|/usr/(local|share|src)|/home/[a-z_][a-z0-9_-]*|/Users/[A-Za-z][A-Za-z0-9._-]*)/[A-Za-z0-9_./@+-]*[A-Za-z0-9_]|[C-Z]:\\{1,2}[A-Za-z0-9_.-]+\\{1,2}[^"'<>|:*?,;)[:space:]]+)`,
+		hints:   []string{"/var/", "/srv/", "/opt/", "/etc/", "/usr/", "/home/", "/Users/", ":\\"}, verify: realPath,
+		Why:   "It shows how the server or a developer's computer is set up, and sometimes a user name.",
+		Check: "Keep it for later. It helps when you find a way to read files."},
+	{ID: "cloud-resource", Title: "Cloud account or resource in a response", Priority: Low, Where: InContent, Kind: "cloud-resources",
+		Pattern: `\barn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:[0-9]{12}:[a-z0-9_./:+=,@-]+|\b[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com`,
+		hints:   []string{"arn:aws", ".iam.gserviceaccount.com"}, verify: realAccount,
+		Why:   "It names the cloud account, the region and the services in use.",
+		Check: checkInside},
+	{ID: "cloud-storage", Title: "Cloud storage address in a response", Priority: Low, Where: InContent, Kind: "cloud-resources",
 		Pattern: `[a-z0-9.-]+\.s3[a-z0-9.-]*\.amazonaws\.com|\bs3[a-z0-9.-]*\.amazonaws\.com/[a-z0-9._-]+|storage\.googleapis\.com/[a-z0-9._-]+|[a-z0-9]+\.blob\.core\.windows\.net|[a-z0-9-]+\.firebaseio\.com`,
 		hints:   []string{"amazonaws.com", "storage.googleapis.com", "blob.core.windows.net", "firebaseio.com"},
 		Why:     "Storage that anyone can list or write to is a common mistake.",

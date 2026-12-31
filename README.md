@@ -475,7 +475,7 @@ orca results export --run RUN_ID --report --output-dir ./report  # for an earlie
 ```
 
 <div align="center">
-<img src="docs/assets/report.png" width="820" alt="Top of an ORCA security report: 7 high, 17 medium and 11 low priority leads on 64 endpoints and 5 hosts, a bar chart of endpoints by group, and a bar chart of leads by pattern.">
+<img src="docs/assets/report.png" width="820" alt="Top of an ORCA security report: 7 high, 20 medium and 23 low priority leads on 66 endpoints and 5 hosts, 18 internal details, a bar chart of endpoints by group, and a bar chart of leads by pattern.">
 <br>
 <sub>A real report of a made-up shop on a local test server.</sub>
 </div>
@@ -487,16 +487,17 @@ The report has:
 
 - **Graphs:** endpoints by group, leads by pattern and by host, how the endpoints answered, and which host has which kind of endpoint.
 - **Leads** by priority, each with the reason, the way to check it, and the status codes that ORCA saw. The HTML report can filter them.
+- **Internal details:** the values that pages and scripts give away about the systems behind the website, each with the page and line. See [Internal details](#internal-details).
 - **Endpoints by group:** Authentication, Admin, Management, API, User accounts, Payments and orders, Files and transfers, Sensitive files, JavaScript, Static files and Other. An endpoint can be in several groups. Groups follow from the words in a URL, so they are a guess.
 - **Coverage:** what ORCA did not request, could not read or did not crawl.
-- **Patterns:** the `grep` commands to repeat the search in `urls.txt` or in pages that you saved.
+- **Patterns:** ORCA applies them itself. The report also has the `grep` commands to repeat the search in `urls.txt` or in pages that you saved.
 
 | `--report-format` | File | Good for |
 |---|---|---|
 | `html` | `report.html` | Reading and presenting. One file that works offline and prints well |
 | `md` | `report.md` | Notes and tickets. It has a checkbox for every lead and a place for your notes |
-| `json` | `report.json` | Scripts. It has every endpoint with its groups and patterns |
-| `csv` | `report.csv` | Spreadsheets. One row per endpoint |
+| `json` | `report.json` | Scripts. It has every endpoint with its groups, patterns and the values found on it |
+| `csv` | `report.csv` | Spreadsheets. One row per endpoint, with the values found on it |
 
 The files are in the run's folder, beside `summary.txt`. `--report` and `--format` are independent.
 
@@ -505,10 +506,25 @@ The files are in the run's folder, beside `summary.txt`. `--report` and `--forma
 | Priority | In URLs | In the content of responses |
 |---|---|---|
 | High | Credentials in a URL, files such as `.env` and private keys, repositories such as `.git`, backups and database dumps, debug and monitoring pages | Private keys, credentials of AWS, GitHub, GitLab, Slack, Stripe and others, chat webhooks, addresses with a password, lines of an `.env` file |
-| Medium | Configuration files, logs, source maps, admin and operations interfaces, API documentation, GraphQL, uploads, parameters that name an address, a file or a command, server errors | Other passwords and keys in code, Google API keys, JSON web tokens, technical error messages, directory listings |
-| Low | Debug and test switches, object numbers, test and internal hosts | Internal addresses, cloud storage addresses |
+| Medium | Configuration files, logs, source maps, admin and operations interfaces, API documentation, GraphQL, uploads, internal areas such as `/internal/`, parameters that name an address, a file or a command, server errors | Other passwords and keys in code, Google API keys, JSON web tokens, technical error messages, directory listings, paths such as `/api/internal/users` |
+| Low | Debug and test switches, object numbers, test and internal hosts | Internal hosts, private addresses, test hosts of the same domain, file paths of the server, cloud accounts and storage |
 
 A page that answered only with 404 or 410 gets low priority, unless its address or content holds a credential.
+
+### Internal details
+
+With `--report`, ORCA takes these values out of the pages and scripts that the crawlers open:
+
+| Kind | Examples |
+|---|---|
+| Internal hosts | `http://billing.corp:8080/api/v1`, `redis01.internal:6379`, `orders.shop.svc.cluster.local`, `http://localhost:3000/` |
+| Private addresses | `10.20.4.17`, `http://192.168.14.6:9200/`, `10.20.0.0/16`, `169.254.169.254` |
+| Test and staging hosts | `dev-api.example.com`, only for the domain of the page |
+| Internal paths | `/api/internal/reports`, `/private/export` |
+| File paths of the server | `/var/www/shop/index.php`, `/home/deploy/app/config.py`, `C:\inetpub\wwwroot\shop` |
+| Cloud resources | `arn:aws:sqs:eu-west-1:404040505060:orders`, `acme-uploads.s3.eu-west-1.amazonaws.com` |
+
+ORCA only records these values. It does not contact a host because a page names it, and it does not add it to the results or the scope. The report marks hosts that the run also has URLs of. Names such as `this.state.local` in scripts look like hosts, so ORCA drops names that are probably code and can miss an unusual one.
 
 ### What it reads, stores and shows
 

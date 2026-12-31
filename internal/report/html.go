@@ -98,6 +98,19 @@ type ruleView struct {
 	Evidence bool
 }
 
+type detailsView struct {
+	detailsDoc
+	Rows     []detailRow
+	Rest     string
+	Statuses bool // at least one row has a status
+}
+
+type detailRow struct {
+	Value, Status string
+	On            *placeDoc
+	More          int
+}
+
 type groupView struct {
 	groupDoc
 	Examples []Endpoint
@@ -106,24 +119,26 @@ type groupView struct {
 
 type view struct {
 	document
-	CSP      string
-	CSS      template.CSS
-	JS       template.JS
-	Emblem   template.URL
-	Facts    [][2]string
-	ByGroup  bars
-	Answers  []barRow // one row
-	Legend   []part
-	ByHost   bars
-	ByRule   bars
-	Heat     []heatRow
-	HeatHead []groupDoc
-	Rules    []ruleView
-	Groups   []groupView
-	Hosts    []hostDoc
-	HostRest string
-	Patterns []ruleDoc
-	GroupSet []groupDoc
+	CSP            string
+	CSS            template.CSS
+	JS             template.JS
+	Emblem         template.URL
+	Facts          [][2]string
+	ByGroup        bars
+	Answers        []barRow // one row
+	Legend         []part
+	ByHost         bars
+	ByRule         bars
+	Heat           []heatRow
+	HeatHead       []groupDoc
+	Rules          []ruleView
+	Internal       []detailsView
+	InternalNotice string
+	Groups         []groupView
+	Hosts          []hostDoc
+	HostRest       string
+	Patterns       []ruleDoc
+	GroupSet       []groupDoc
 }
 
 const (
@@ -136,7 +151,7 @@ const (
 func (d document) html(w io.Writer) error {
 	v := view{document: d, CSP: pageCSP, CSS: template.CSS(pageCSS), JS: template.JS(pageJS), //nolint:gosec // our own files
 		Emblem: template.URL("data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(assets.Emblem)), //nolint:gosec
-		Facts:  d.facts(), Patterns: d.Rules}
+		Facts:  d.facts(), Patterns: d.Rules, InternalNotice: internalNotice}
 
 	groups := d.ranked()
 	most := 0
@@ -174,6 +189,21 @@ func (d document) html(w io.Writer) error {
 			rv.Evidence = rv.Evidence || l.Evidence != ""
 		}
 		v.Rules = append(v.Rules, rv)
+	}
+	for _, k := range d.Internal {
+		if len(k.Values) == 0 {
+			continue
+		}
+		kv := detailsView{detailsDoc: k, Rest: k.rest()}
+		for _, x := range k.Values[:min(len(k.Values), maxRows)] {
+			row := detailRow{Value: x.Value, Status: x.status, More: x.Pages - 1}
+			if len(x.On) > 0 {
+				row.On = &x.On[0]
+			}
+			kv.Rows = append(kv.Rows, row)
+			kv.Statuses = kv.Statuses || row.Status != ""
+		}
+		v.Internal = append(v.Internal, kv)
 	}
 	v.Hosts = d.Hosts[:min(len(d.Hosts), maxHosts)]
 	if n := len(d.Hosts) - maxHosts; n > 0 {

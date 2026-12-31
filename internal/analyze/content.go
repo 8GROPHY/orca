@@ -21,8 +21,10 @@ const (
 	// MaxContent is how much of a response is read, before and after
 	// decompression.
 	MaxContent = 4 << 20
-	// maxPerRule is how many different matches of a rule one response reports.
+	// maxPerRule is how many different matches of a rule one response reports,
+	// and maxDetails is the same for internal details.
 	maxPerRule = 5
+	maxDetails = 50
 	// maxTries bounds the work on content that matches a pattern very often.
 	maxTries    = 500
 	maxEvidence = 120
@@ -35,9 +37,10 @@ func MediaType(contentType string) bool {
 	return kind == "audio" || kind == "video" || kind == "font" || kind == "image" && !strings.HasPrefix(sub, "svg")
 }
 
-// Content applies the content rules to the body of a response. encoding is its
-// Content-Encoding, and truncated says that body is not complete.
-func Content(body []byte, contentType, encoding string, truncated bool) (model.ContentState, []model.ContentMatch) {
+// Content applies the content rules to the body of a response from a host.
+// encoding is its Content-Encoding, and truncated says that body is not
+// complete.
+func Content(host string, body []byte, contentType, encoding string, truncated bool) (model.ContentState, []model.ContentMatch) {
 	if MediaType(contentType) {
 		return model.ContentMedia, nil
 	}
@@ -52,7 +55,7 @@ func Content(body []byte, contentType, encoding string, truncated bool) (model.C
 	if cut || truncated {
 		state = model.ContentPartial
 	}
-	return state, match(body)
+	return state, match(host, body)
 }
 
 func decode(body []byte, encoding string) (out []byte, cut, ok bool) {
@@ -84,10 +87,18 @@ func decode(body []byte, encoding string) (out []byte, cut, ok bool) {
 	return out, err != nil, err == nil || len(out) > 0
 }
 
-func match(body []byte) []model.ContentMatch {
+func match(host string, body []byte) []model.ContentMatch {
 	var out []model.ContentMatch
 	var folded []byte
+	domain := urlx.RegisteredDomain(host)
 	for _, r := range contentRules {
+		hints := r.hints
+		if r.ownDomain {
+			if urlx.IsIP(host) || !strings.Contains(domain, ".") {
+				continue
+			}
+			hints = []string{"." + domain}
+		}
 		text := body
 		if !r.caseSensitive {
 			if folded == nil {
@@ -95,8 +106,8 @@ func match(body []byte) []model.ContentMatch {
 			}
 			text = folded
 		}
-		if spans := r.spans(text); len(spans) > 0 {
-			out = append(out, r.matches(body, spans)...)
+		if spans := r.spans(text, hints); len(spans) > 0 {
+			out = append(out, r.matches(host, body, spans)...)
 		}
 	}
 	return out
@@ -120,11 +131,11 @@ type span struct{ start, end int }
 // tokens are shorter than this.
 const defaultBefore, defaultAfter = 300, 400
 
-// spans returns the parts of text that can match, in order and apart.
-func (r *Rule) spans(text []byte) []span {
+// spans returns the parts of text around the hints, in order and apart.
+func (r *Rule) spans(text []byte, hints []string) []span {
 	before, after := cmp.Or(r.before, defaultBefore), cmp.Or(r.after, defaultAfter)
 	var out []span
-	for _, h := range r.hints {
+	for _, h := range hints {
 		for at := 0; ; {
 			i := bytes.Index(text[at:], []byte(h))
 			if i < 0 {
@@ -153,15 +164,19 @@ func (r *Rule) spans(text []byte) []span {
 	return out[:n]
 }
 
-func (r *Rule) matches(body []byte, spans []span) []model.ContentMatch {
+func (r *Rule) matches(host string, body []byte, spans []span) []model.ContentMatch {
 	var out []model.ContentMatch
+	most := maxPerRule
+	if r.Kind != "" {
+		most = maxDetails
+	}
 	line, counted, tries := 1, 0, 0
 	for _, s := range spans {
 		for _, loc := range r.re.FindAllSubmatchIndex(body[s.start:s.end], maxTries-tries) {
 			tries++
 			start, end := s.start+loc[2*r.value], s.start+loc[2*r.value+1]
 			value := string(body[start:end])
-			if r.verify != nil && !r.verify(value, body[s.start+loc[1]:]) {
+			if r.verify != nil && !r.verify(found{value: value, before: body[:start], after: body[end:], host: host}) {
 				continue
 			}
 			line += bytes.Count(body[counted:start], []byte("\n"))
@@ -169,7 +184,7 @@ func (r *Rule) matches(body []byte, spans []span) []model.ContentMatch {
 			evidence := r.evidence(value)
 			if i := slices.IndexFunc(out, func(m model.ContentMatch) bool { return m.Evidence == evidence }); i >= 0 {
 				out[i].Count++
-			} else if len(out) < maxPerRule {
+			} else if len(out) < most {
 				out = append(out, model.ContentMatch{Rule: r.ID, Evidence: evidence, Line: line, Count: 1})
 			}
 		}
@@ -190,6 +205,8 @@ func (r *Rule) evidence(value string) string {
 		value = value[:strings.LastIndexByte(value, '/')+1] + "…"
 	case r.secret:
 		return Mask(clean(value))
+	default:
+		value = Display(value)
 	}
 	value = clean(value)
 	if len(value) > maxEvidence {
@@ -235,25 +252,26 @@ var keyBody = regexp.MustCompile(`^(\s|\\r|\\n|"|'|\+|,)*[0-9A-Za-z+/=]{40}`)
 
 // keyFollows requires key material. Scripts that handle keys contain the
 // header line on its own.
-func keyFollows(_ string, rest []byte) bool {
-	rest = rest[:min(len(rest), 400)]
+func keyFollows(f found) bool {
+	rest := f.after[:min(len(f.after), 400)]
 	if bytes.HasPrefix(bytes.TrimLeft(rest, "\r\n\\rn"), []byte("Proc-Type:")) {
 		return true // an encrypted key starts with headers
 	}
 	return keyBody.Match(rest)
 }
 
-func notExample(v string, _ []byte) bool {
-	return !strings.HasSuffix(v, "EXAMPLE") && distinct(v[4:]) >= 6
+func notExample(f found) bool {
+	return !strings.HasSuffix(f.value, "EXAMPLE") && distinct(f.value[4:]) >= 6
 }
 
 var placeholder = regexp.MustCompile(`(?i)example|placeholder|change[_-]?me|your[_-]|xxxx|\*\*\*|dummy|sample|todo|\$\{|\{\{|<[a-z]`)
 
-func notPlaceholder(v string, _ []byte) bool { return !placeholder.MatchString(v) }
+func notPlaceholder(f found) bool { return !placeholder.MatchString(f.value) }
 
 // looksRandom accepts values with letters and digits that repeat little.
 // Translated labels such as password:"forgot-password-link" have no digits.
-func looksRandom(v string, _ []byte) bool {
+func looksRandom(f found) bool {
+	v := f.value
 	if !strings.ContainsAny(v, "0123456789") || !strings.ContainsFunc(v, unicode.IsLetter) || distinct(v) < 8 || placeholder.MatchString(v) {
 		return false
 	}
@@ -265,8 +283,8 @@ func looksRandom(v string, _ []byte) bool {
 	return true
 }
 
-func realPassword(v string, _ []byte) bool {
-	_, rest, _ := strings.Cut(v, "://")
+func realPassword(f found) bool {
+	_, rest, _ := strings.Cut(f.value, "://")
 	info, host, _ := strings.Cut(rest, "@")
 	_, password, _ := strings.Cut(info, ":")
 	switch strings.ToLower(password) {
@@ -274,23 +292,6 @@ func realPassword(v string, _ []byte) bool {
 		return false
 	}
 	return !placeholder.MatchString(info) && !strings.HasPrefix(strings.ToLower(host), "example.")
-}
-
-// address drops impossible addresses, whole networks and the addresses that
-// documentation and home routers use.
-func address(v string, _ []byte) bool {
-	if strings.Contains(v, "://") {
-		return true
-	}
-	if slices.Contains([]string{"10.0.0.1", "192.168.0.1", "192.168.1.1"}, v) || strings.HasSuffix(v, ".0") || strings.HasSuffix(v, ".255") {
-		return false
-	}
-	for part := range strings.SplitSeq(v, ".") {
-		if len(part) > 1 && part[0] == '0' || len(part) == 3 && part > "255" {
-			return false
-		}
-	}
-	return true
 }
 
 func distinct(s string) int {

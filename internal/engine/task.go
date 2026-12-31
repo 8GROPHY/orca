@@ -289,7 +289,7 @@ func (s *sink) hooks() proxy.Hooks {
 // content reads a response for patterns. Only shortened evidence is kept, never
 // the response itself.
 func (s *sink) content(c proxy.Content) {
-	state, matches := analyze.Content(c.Body, c.Type, c.Encoding, c.Truncated)
+	state, matches := analyze.Content(c.URL.Host, c.Body, c.Type, c.Encoding, c.Truncated)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.batch.Contents = append(s.batch.Contents, model.Content{URL: c.URL, Method: c.Method, Status: c.Status, State: state, Matches: matches})

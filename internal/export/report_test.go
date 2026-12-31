@@ -3,6 +3,7 @@ package export
 import (
 	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"html"
 	"os"
 	"path/filepath"
@@ -52,8 +53,21 @@ type jsonReport struct {
 			Line, Endpoints            int
 		}
 	}
+	Internal []struct {
+		ID     string
+		Values []struct {
+			Value string
+			Known bool `json:"in_results"`
+			Pages int
+			On    []struct {
+				URL  string
+				Line int
+			} `json:"found_on"`
+		}
+	} `json:"internal_details"`
 	Endpoints []struct {
 		Endpoint, Priority string
+		Found              []report.Found
 		Groups, Rules      []string
 		Variants           int `json:"url_variants"`
 	}
@@ -237,6 +251,63 @@ func TestReportContent(t *testing.T) {
 	}
 }
 
+func TestReportListsInternalDetails(t *testing.T) {
+	s, j := dataset(t, model.JobCompleted, "https://example.com/a.js", "https://example.com/b.js", "https://staging.example.com/", "https://example.com/api/internal/users")
+	billing := model.ContentMatch{Rule: "internal-host", Evidence: "http://billing.corp:8080/api", Line: 4, Count: 1}
+	observe(t, s, j, "https://example.com/a.js", 200, billing, model.ContentMatch{Rule: "internal-ip", Evidence: "10.20.4.17", Line: 9, Count: 3},
+		model.ContentMatch{Rule: "service-token", Evidence: "AKIA…ZAM2", Line: 1, Count: 1})
+	observe(t, s, j, "https://example.com/b.js", 200, billing, model.ContentMatch{Rule: "named-test-host", Evidence: "Staging.example.com", Line: 2, Count: 1},
+		model.ContentMatch{Rule: "named-test-host", Evidence: "dev.example.com", Line: 2, Count: 1}, model.ContentMatch{Rule: "internal-path", Evidence: "/private/x", Line: 5, Count: 1})
+	observe(t, s, j, "https://staging.example.com/", 200, billing)
+
+	dir := write(t, s, j, Options{Formats: []string{"txt"}, Report: report.Formats})
+	r := parseReport(t, dir)
+	var got []string
+	for _, k := range r.Internal {
+		for _, v := range k.Values {
+			line := fmt.Sprintf("%s %s known=%v pages=%d", k.ID, v.Value, v.Known, v.Pages)
+			for _, on := range v.On {
+				line += fmt.Sprintf(" %s:%d", on.URL, on.Line)
+			}
+			got = append(got, line)
+		}
+	}
+	want := []string{
+		"internal-hosts http://billing.corp:8080/api known=false pages=3 https://example.com/a.js:4 https://staging.example.com/:4",
+		"private-addresses 10.20.4.17 known=false pages=1 https://example.com/a.js:9",
+		"test-hosts dev.example.com known=false pages=1 https://example.com/b.js:2",
+		"test-hosts staging.example.com known=true pages=1 https://example.com/b.js:2",
+		"internal-paths /private/x known=false pages=1 https://example.com/b.js:5",
+		"internal-paths https://example.com/api/internal known=true pages=0",
+	}
+	if !slices.Equal(got, want) || r.Totals.Internal != len(want) {
+		t.Errorf("%d details:\n%s\nwant\n%s", r.Totals.Internal, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, e := range r.Endpoints {
+		if e.Endpoint == "https://example.com/a.js" && !slices.Equal(e.Found, []report.Found{{Rule: "internal-host", Value: billing.Evidence, Line: 4},
+			{Rule: "internal-ip", Value: "10.20.4.17", Line: 9}, {Rule: "service-token", Value: "AKIA…ZAM2", Line: 1}}) {
+			t.Errorf("values found on a page: %+v", e.Found)
+		}
+	}
+	for f, want := range map[string]string{
+		"csv": "internal-host: http://billing.corp:8080/api; internal-ip: 10.20.4.17; service-token: AKIA…ZAM2",
+		"md":  "| `http://billing.corp:8080/api` | `https://example.com/a.js` line 4 and 2 more pages | recorded only |",
+	} {
+		if !strings.Contains(read(t, dir, "report."+f), want) {
+			t.Errorf("report.%s has no %s", f, want)
+		}
+	}
+	// ORCA records these hosts. It does not list them as results.
+	if urls := read(t, dir, "urls.txt"); strings.Contains(urls, "billing") || strings.Contains(urls, "dev.example.com") {
+		t.Errorf("internal hosts became results:\n%s", urls)
+	}
+	// A report about one host cannot tell what the run contacted.
+	dir = write(t, s, j, Options{Formats: []string{"txt"}, Report: []string{"md"}, Filter: store.Filter{Host: "example.com"}})
+	if text := read(t, dir, "report.md"); !strings.Contains(text, "`dev.example.com`") || strings.Contains(text, "| recorded only |") {
+		t.Error("a filtered report is wrong about internal hosts")
+	}
+}
+
 func TestReportIsDeterministic(t *testing.T) {
 	urls := []string{"https://example.com/admin/users?id=2", "https://example.com/admin/users?id=1", "https://example.com/item/7/edit", "https://example.com/item/8/edit",
 		"https://api.example.org/graphql?next=/a", "https://api.example.org/graphql?next=/b", "https://example.com/reset?token=one", "https://example.com/reset?token=two"}
@@ -336,7 +407,7 @@ func TestReportEscapesHostileText(t *testing.T) {
 func TestReportOfEmptyRun(t *testing.T) {
 	s, j := dataset(t, model.JobFailed)
 	dir := write(t, s, j, Options{Formats: []string{"txt"}, Report: report.Formats})
-	if r := parseReport(t, dir); r.Totals != (report.Totals{}) || r.Endpoints == nil {
+	if r := parseReport(t, dir); r.Totals != (report.Totals{}) || r.Endpoints == nil || len(r.Internal) == 0 {
 		t.Errorf("%+v", r)
 	}
 	for _, f := range []string{"html", "md"} {

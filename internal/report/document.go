@@ -64,7 +64,34 @@ type Totals struct {
 	Endpoints int    `json:"endpoints"`
 	URLs      int    `json:"urls"`
 	Hosts     int    `json:"hosts"`
+	Internal  int    `json:"internal_details"` // different values
 }
+
+// detailsDoc lists the values of one kind of internal detail.
+type detailsDoc struct {
+	ID     string      `json:"id"`
+	Title  string      `json:"title"`
+	Detail string      `json:"detail"`
+	More   bool        `json:"more_than_listed,omitempty"`
+	Values []*valueDoc `json:"values"`
+}
+
+type valueDoc struct {
+	Value string `json:"value"`
+	// Known is true for a URL or host that this report also has endpoints of.
+	Known bool       `json:"in_results"`
+	Pages int        `json:"pages"`
+	On    []placeDoc `json:"found_on"` // at most maxPlaces, one per host
+
+	status string // Known in words
+}
+
+type placeDoc struct {
+	URL  string `json:"url"`
+	Line int    `json:"line,omitempty"` // 0 when the URL itself matched
+}
+
+const maxPlaces = 5
 
 type groupDoc struct {
 	ID        string `json:"id"`
@@ -126,6 +153,7 @@ type document struct {
 	Answers   map[string]int `json:"endpoint_answers"`
 	Groups    []groupDoc     `json:"groups"`
 	Hosts     []hostDoc      `json:"hosts"`
+	Internal  []detailsDoc   `json:"internal_details"`
 	Rules     []ruleDoc      `json:"rules"`
 
 	answers [answers]int
@@ -186,8 +214,68 @@ func (c *Collector) document(run Run) document {
 		return cmp.Or(cmp.Compare(b.Leads.High, a.Leads.High), cmp.Compare(b.Leads.Medium, a.Leads.Medium),
 			cmp.Compare(b.Leads.Low, a.Leads.Low), cmp.Compare(b.Endpoints, a.Endpoints))
 	})
+	d.Internal = c.internal(d.Rules, run)
+	for _, k := range d.Internal {
+		d.Totals.Internal += len(k.Values)
+	}
 	d.Coverage = d.coverage()
 	return d
+}
+
+// internal collects the values of the leads that are internal details. The
+// same value on several hosts is listed once.
+func (c *Collector) internal(rules []ruleDoc, run Run) []detailsDoc {
+	var out []detailsDoc
+	for _, k := range analyze.Kinds {
+		doc := detailsDoc{ID: k.ID, Title: k.Title, Detail: k.Detail, Values: []*valueDoc{}}
+		values := map[string]*valueDoc{}
+		for _, r := range rules {
+			if analyze.Find(r.ID).Kind != k.ID {
+				continue
+			}
+			doc.More = doc.More || r.More
+			for _, l := range r.Leads {
+				value, inURL := l.Evidence, r.Where != analyze.InContent
+				if inURL {
+					value = l.Target
+				}
+				if k.ID == "test-hosts" {
+					value = analyze.HostOf(value)
+				}
+				v := values[value]
+				if v == nil {
+					v = &valueDoc{Value: value, Known: c.hosts[analyze.HostOf(value)] != nil, On: []placeDoc{}}
+					if k.ID != "internal-paths" && k.ID != "server-paths" && len(run.Filter) == 0 {
+						v.status = "recorded only"
+					}
+					values[value] = v
+				}
+				if v.Known = v.Known || inURL; v.Known {
+					v.status = "in this run"
+				}
+				if inURL {
+					continue // the value says where it is
+				}
+				v.Pages += l.Endpoints
+				if len(v.On) < maxPlaces {
+					v.On = append(v.On, placeDoc{URL: l.Target, Line: l.Line})
+				}
+			}
+		}
+		for _, value := range slices.Sorted(maps.Keys(values)) {
+			doc.Values = append(doc.Values, values[value])
+		}
+		out = append(out, doc)
+	}
+	return out
+}
+
+// rest says how many values are not listed.
+func (k detailsDoc) rest() string {
+	if n := len(k.Values) - maxRows; n > 0 {
+		return moreText(n, "value")
+	}
+	return ""
 }
 
 // coverage says in words what the report does not know.

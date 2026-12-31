@@ -15,6 +15,8 @@ const maxRows = 100
 
 const barWidth = 24
 
+const internalNotice = "Values that ORCA took out of the URLs, pages and scripts of this run. \"Recorded only\" means that ORCA has not contacted the host."
+
 func bar(n, most int) string {
 	if n == 0 || most == 0 {
 		return ""
@@ -134,6 +136,30 @@ func (d document) markdown(out io.Writer) error {
 		p("\nNo pattern matched.\n")
 	}
 
+	p("\n## Internal details\n\n%s\n", internalNotice)
+	for _, k := range d.Internal {
+		if len(k.Values) == 0 {
+			continue
+		}
+		p("\n### %s (%d)\n\n%s.\n\n| Value | Found on | Status |\n|---|---|---|\n", k.Title, len(k.Values), k.Detail)
+		for _, v := range k.Values[:min(len(k.Values), maxRows)] {
+			on := "its own URL"
+			if len(v.On) > 0 {
+				on = fmt.Sprintf("%s line %d", code(v.On[0].URL), v.On[0].Line)
+				if v.Pages > 1 {
+					on += " and " + count(v.Pages-1, "more page")
+				}
+			}
+			p("| %s | %s | %s |\n", code(v.Value), on, v.status)
+		}
+		if text := k.rest(); text != "" {
+			p("\n%s\n", text)
+		}
+	}
+	if d.Totals.Internal == 0 {
+		p("\nNone found.\n")
+	}
+
 	p("\n## Endpoints by group\n")
 	for _, g := range groups {
 		if g.ID == "static" {
@@ -160,7 +186,7 @@ func (d document) markdown(out io.Writer) error {
 	for _, c := range d.Coverage {
 		p("- %s\n", c)
 	}
-	p("\n## Notes\n\nWrite down here what you checked and what you found.\n\n\n## Patterns\n\nThese commands repeat the search. `urls.txt` is ORCA's result file; `saved-pages/` stands for a folder with pages that you saved.\n")
+	p("\n## Notes\n\nWrite down here what you checked and what you found.\n\n\n## Patterns\n\nORCA has already applied these patterns, and its matches are above. The commands repeat the search. `urls.txt` is ORCA's result file; `saved-pages/` stands for a folder with pages that you saved.\n")
 	for _, r := range d.Rules {
 		if r.Grep != "" {
 			p("\n%s:\n\n```sh\n%s\n```\n", r.Title, r.Grep)

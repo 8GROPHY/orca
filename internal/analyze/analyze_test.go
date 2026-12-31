@@ -70,6 +70,9 @@ var urlCases = []struct{ url, groups, rules string }{
 	{"https://example.com/backup-2024.zip", "files sensitive", "backup"},
 	{"https://example.com/config/app-config.json", "management sensitive", "config-file"},
 	{"https://example.com/logs/error.log", "sensitive", "log-file"},
+	{"https://example.com/api/internal/health", "api", "internal-area"},
+	{"https://example.com/private/", "other", "internal-area"},
+	{"https://example.com/privateer/international", "other", ""},
 	{"https://staging.example.com/", "other", "test-host"},
 	{"https://example.com/staging-guide", "other", ""},
 	{"https://example.com/go?next=/home", "other", "redirect-param"},
@@ -169,16 +172,33 @@ var contentCases = []struct{ name, body, want string }{
 	{"traceback", "<pre>Traceback (most recent call last)\n File", "error-details"},
 	{"SQL error", "SQLSTATE[42000]: Syntax error", "error-details"},
 	{"listing", "<html><TITLE>Index of /backup</TITLE>", "directory-listing"},
-	{"internal address", `host:"10.20.30.40", other:"192.168.1.5"`, "internal-address internal-address"},
-	{"internal host", `url="https://billing.corp/api"`, "internal-address"},
-	{"not an address", "v10.300.2.1 and 110.1.2.3 and 172.15.0.1 and 10.0.0.0 and 192.168.1.1", ""},
+	{"private addresses", `host:"10.20.30.40", other:"192.168.1.5"`, "internal-ip internal-ip"},
+	{"private URL", `fetch("http://10.20.30.40:8080/api/v1")`, "internal-ip"},
+	{"cloud metadata", "curl http://169.254.169.254/latest/", "internal-ip"},
+	{"network", "allow 10.20.0.0/16", "internal-ip"},
+	{"not a private address", "v10.300.2.1 and 110.1.2.3 and 172.15.0.1 and 10.0.0.0 and 192.168.1.1 and 10.0.0.0/8 and 10.1.2.3.4 and M10.4.5.3", ""},
+	{"internal URL", `url="https://billing.corp/api"`, "internal-host"},
+	{"internal name", `{"db":"db01.prod.internal","cache":'redis.corp'}`, "internal-host internal-host"},
+	{"internal name in a setting", "DB_HOST=db.internal\nport=1", "internal-host"},
+	{"Kubernetes service", `"orders.shop.svc.cluster.local:8080"`, "internal-host"},
+	{"developer's computer", `api:"http://localhost:3000/api"`, "internal-host"},
+	{"names in scripts", `this.state.local=e.private;t("settings.internal");a?b.local:80;x.localStorage;s.language;n.corp;http://localhost/`, ""},
+	{"test host", `api="https://staging-api.example.com/v1",b="qa2.shop.example.com"`, "named-test-host named-test-host"},
+	{"other hosts", `"https://sandbox.paypal.com/","https://www.example.com/","api.example.com","latest.example.com"`, ""},
+	{"internal path", "get(`/api/internal/users/${id}`);get('/_internal/health');x=\"https://api.example.com/private/keys\"", "internal-path internal-path internal-path"},
+	{"not an internal path", `require("../internal/x");"/static/private/app.js";"https://github.com/private/x";"/privateer"`, ""},
+	{"server path", "in /var/www/shop/index.php on line 3, file:///home/deploy/app/x.py", "server-path server-path"},
+	{"Windows path", `at C:\inetpub\wwwroot\shop\x.aspx:12 "D:\\build\\agent\\x.cs"`, "server-path server-path"},
+	{"not a server path", `<a href="https://example.com/opt/in"> "/home" "/users/x/y.php" "A:\\n"`, ""},
+	{"cloud account", `"arn:aws:sns:eu-west-1:` + `404040505060:orders" x@acme-prod.iam.gserviceaccount.com`, "cloud-resource cloud-resource"},
+	{"documentation account", `"arn:aws:iam::123456789012:role/x"`, ""},
 	{"storage", "https://acme-assets.s3.eu-west-1.amazonaws.com/a.png", "cloud-storage"},
 	{"ordinary page", "<html><body><form><input type=password name=password></form></body></html>", ""},
 }
 
 func TestContent(t *testing.T) {
 	for _, c := range contentCases {
-		state, matches := Content([]byte(c.body), "text/html", "", false)
+		state, matches := Content("www.example.com", []byte(c.body), "text/html", "", false)
 		var got []string
 		for _, m := range matches {
 			got = append(got, m.Rule)
@@ -194,7 +214,7 @@ func TestContent(t *testing.T) {
 
 func TestContentEvidence(t *testing.T) {
 	key := "AKIA" + "QYLPMN5HHHFPZAM2"
-	_, got := Content([]byte("a\nb\n"+key+" "+key+"\npostgres://app:"+"x7Kq2mZ9@db.example.com/"), "", "", false)
+	_, got := Content("example.com", []byte("a\nb\n"+key+" "+key+"\npostgres://app:"+"x7Kq2mZ9@db.example.com/"), "", "", false)
 	want := []model.ContentMatch{{Rule: "service-token", Evidence: "AKIA…ZAM2", Line: 3, Count: 2},
 		{Rule: "connection-string", Evidence: "postgres://REDACTED@db.example.com", Line: 4, Count: 1}}
 	if !slices.Equal(got, want) {
@@ -202,9 +222,9 @@ func TestContentEvidence(t *testing.T) {
 	}
 	var many strings.Builder
 	for i := range 50 {
-		fmt.Fprintf(&many, "10.0.0.%d ", i)
+		fmt.Fprintf(&many, "ORA-%05d: ", i)
 	}
-	if _, got := Content([]byte(many.String()), "", "", false); len(got) != maxPerRule {
+	if _, got := Content("example.com", []byte(many.String()), "", "", false); len(got) != maxPerRule {
 		t.Errorf("one page reports %d matches of a rule", len(got))
 	}
 }
@@ -232,7 +252,7 @@ func TestContentEncodings(t *testing.T) {
 		{"dump sent as binary", "application/octet-stream", "", body, false, model.ContentRead, 1},
 		{"empty", "", "gzip", nil, false, model.ContentRead, 0},
 	} {
-		state, matches := Content(c.body, c.kind, c.encoding, c.truncated)
+		state, matches := Content("example.com", c.body, c.kind, c.encoding, c.truncated)
 		if state != c.state || len(matches) != c.matches {
 			t.Errorf("%s: state %d with %d matches, want %d with %d", c.name, state, len(matches), c.state, c.matches)
 		}
@@ -315,7 +335,7 @@ func TestRulesAreComplete(t *testing.T) {
 			t.Errorf("rule %+v", r)
 		}
 		seen[r.ID] = true
-		if r.Where == InContent && len(r.hints) == 0 {
+		if r.Where == InContent && len(r.hints) == 0 && !r.ownDomain {
 			t.Errorf("%s has no hints", r.ID)
 		}
 		for _, h := range r.hints {
@@ -354,6 +374,38 @@ func BenchmarkContent(b *testing.B) {
 	}
 	b.SetBytes(int64(len(body)))
 	for b.Loop() {
-		Content(body, "application/javascript", "", false)
+		Content("example.com", body, "application/javascript", "", false)
+	}
+}
+
+// The values are listed without the text around them.
+func TestInternalDetails(t *testing.T) {
+	body := `{"a":"https://billing.corp:8443/api?key=1","b":"postgres://app:x7Kq2mZ9@db.acme.corp:5432/shop","c":"http://10.20.4.17/x"} ` +
+		`"https://DEV.example.com/login" "/api/internal/users/7?x=1" (/srv/shop/reports.py)`
+	_, matches := Content("example.com", []byte(body), "", "", false)
+	var got []string
+	for _, m := range matches {
+		if Find(m.Rule).Kind != "" {
+			got = append(got, m.Evidence)
+		}
+	}
+	want := []string{"/api/internal/users/7", "https://billing.corp:8443/api", "db.acme.corp:5432/shop", "http://10.20.4.17/x", "DEV.example.com", "/srv/shop/reports.py"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	for value, want := range map[string]string{"https://billing.corp:8443/api": "billing.corp", "DEV.example.com": "dev.example.com", "10.1.2.3:80/x": "10.1.2.3", "/internal/x": ""} {
+		if got := HostOf(value); got != want {
+			t.Errorf("host of %s: %q", value, got)
+		}
+	}
+	for _, r := range Rules {
+		if r.Kind != "" && !slices.ContainsFunc(Kinds, func(k Kind) bool { return k.ID == r.Kind }) {
+			t.Errorf("%s has the unknown kind %q", r.ID, r.Kind)
+		}
+	}
+	for _, k := range Kinds {
+		if !slices.ContainsFunc(Rules, func(r *Rule) bool { return r.Kind == k.ID }) {
+			t.Errorf("no rule finds %s", k.ID)
+		}
 	}
 }

@@ -56,7 +56,7 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "https://out.test/stolen", http.StatusFound)
 	case "example.test/static/app.js":
 		w.Header().Set("Content-Type", "application/javascript")
-		io.WriteString(w, `fetch("/api/v2/profile");var u="https://api.example.test/v1/accounts";`+"\nvar key=\""+leakedKey+"\";")
+		io.WriteString(w, `fetch("/api/v2/profile");var u="https://api.example.test/v1/accounts";`+"\nvar key=\""+leakedKey+"\",billing=\"http://billing.corp:8080/api\",dev=\"dev-api.example.test\";")
 	case "example.test/robots.txt":
 		io.WriteString(w, "User-agent: *\nDisallow: /from-robots\n")
 	case "api.example.test/":
@@ -139,7 +139,8 @@ func workspace(t *testing.T) (*site, func(stdin string, args ...string) (int, st
 	dir := t.TempDir()
 	conf := filepath.Join(dir, "orca.yaml")
 	var resolve strings.Builder
-	for _, h := range []string{"example.test", "api.example.test", "admin.example.test", "out.test", "cdn.test", "shop.other.test"} {
+	for _, h := range []string{"example.test", "api.example.test", "admin.example.test", "out.test", "cdn.test", "shop.other.test",
+		"billing.corp", "dev-api.example.test"} {
 		fmt.Fprintf(&resolve, "  %s: %s\n", h, loopback)
 	}
 	fmt.Fprintf(&resolve, "  dead.example.test: %s\n  inside.example.test: 10.0.0.1\n", deadLoopback)
@@ -206,6 +207,12 @@ func checkReport(t *testing.T, dir string) {
 			ID    string
 			Leads []struct{ Priority, Target, Evidence string }
 		}
+		Internal []struct {
+			Values []struct {
+				Value string
+				Known bool `json:"in_results"`
+			}
+		} `json:"internal_details"`
 	}
 	if err := json.Unmarshal([]byte(read(t, dir, "report.json")), &r); err != nil {
 		t.Fatal(err)
@@ -222,6 +229,17 @@ func checkReport(t *testing.T, dir string) {
 	} {
 		if leads[rule] != want {
 			t.Errorf("leads of %s: %q, want %q", rule, leads[rule], want)
+		}
+	}
+	details := map[string]bool{}
+	for _, k := range r.Internal {
+		for _, v := range k.Values {
+			details[v.Value] = v.Known
+		}
+	}
+	for _, value := range []string{"http://billing.corp:8080/api", "dev-api.example.test"} {
+		if known, listed := details[value]; !listed || known {
+			t.Errorf("%s: listed %v, in the results %v", value, listed, known)
 		}
 	}
 	for _, g := range r.Groups {
@@ -265,6 +283,7 @@ func TestRealTools(t *testing.T) {
 	s.mu.Lock()
 	for h := range s.hits {
 		if strings.HasPrefix(h, "out.test") || strings.HasPrefix(h, "cdn.test") || strings.HasPrefix(h, "admin.example.test") ||
+			strings.HasPrefix(h, "billing.corp") || strings.HasPrefix(h, "dev-api.example.test") ||
 			strings.HasPrefix(h, "example.test/private") {
 			t.Errorf("out-of-scope request reached the site: %s", h)
 		}

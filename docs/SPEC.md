@@ -319,14 +319,16 @@ URLs of the run (store order) -> groups, URL patterns ---> endpoints -> leads ->
 | Rule | One pattern, with the text it applies to (path, query, content or status), a priority, the reason and a way to check it |
 | Lead | One thing to check by hand: a URL, or a folder or host for rules about whole areas. URLs that differ only in numbers give one lead |
 | Priority | What to look at first: high, medium or low. It is not a severity |
+| Internal detail | A value that a page or script gives away about the systems behind the website: internal hosts, private addresses, test hosts, internal paths, file paths of the server and cloud resources |
 
 Decisions:
 
 - **No unsupported claims.** Every report says that leads are untested. ORCA never opens a lead again, changes a parameter or uses a credential.
-- **Few, useful patterns.** 32 rules and 11 groups that a researcher would check, not every possible name. The words of the registered domain are ignored, so `payments.example` does not make every URL a payment.
+- **Few, useful patterns.** 38 rules and 11 groups that a researcher would check, not every possible name. The words of the registered domain are ignored, so `payments.example` does not make every URL a payment.
 - **Repeatable.** Patterns use only syntax that Go and `grep -E` read the same way. The report prints the `grep` command of every rule, and a test compares both.
 - **Seen, not assumed.** Leads show the status codes of real responses. Pages that answered only with 404 or 410 drop to low priority, unless the match is a credential. A coverage section lists what was not requested, not readable or not crawled.
 - **Content without extra requests.** The proxy already terminates TLS for the scope check, so it can search what the crawlers receive. Patterns run only near fixed texts, which keeps this at tens of megabytes per second and core. gzip and deflate are decoded; Brotli and Zstandard are counted as unreadable.
+- **Internal details are recorded, never requested.** The values of these rules are also listed together, once each, with the page and line. They do not become discoveries, so no crawl can start from them. Test hosts count only when they share the registered domain of the page. Names that end like internal hosts are common in scripts (`e.private`, `this.state.local`), so a name without a scheme needs more evidence, such as a port, a setting name or a string of its own.
 - **Nothing to steal.** Credentials are shortened before they are stored, and URLs are redacted like all exports. Text from websites is escaped for each format, including spreadsheet formulas. The HTML page has a content security policy that allows no requests and only its own script.
 - **Same rules as other output.** Deterministic, atomic, and in bounded memory: endpoints are streamed, and a rule keeps at most 2,000 leads.
 - **One file, no libraries.** The graphs are SVG and HTML from Go's template engine. A chart library or a separate report service would have added a dependency without a need.

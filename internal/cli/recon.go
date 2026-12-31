@@ -504,9 +504,10 @@ type runReport struct {
 	State   model.JobState `json:"state"`
 	Output  string         `json:"output,omitempty"`
 	Formats []string       `json:"formats,omitempty"`
-	Report  []string       `json:"report,omitempty"` // files
-	Leads   *report.Counts `json:"leads,omitempty"`  // of the report, by priority
-	Hosts   map[string]int `json:"host_status"`      // number of hosts by outcome; the hosts file has each one
+	Report  []string       `json:"report,omitempty"`           // files
+	Leads   *report.Counts `json:"leads,omitempty"`            // of the report, by priority
+	Details int            `json:"internal_details,omitempty"` // that the report lists
+	Hosts   map[string]int `json:"host_status"`                // number of hosts by outcome; the hosts file has each one
 	Stats   model.JobStats `json:"stats"`
 	Error   string         `json:"error,omitempty"`
 }
@@ -551,7 +552,7 @@ func (a *app) runJob(ctx context.Context, s store.Store, e *engine.Engine, job m
 		} else {
 			rep.Formats = opts.Formats
 			if len(opts.Report) > 0 {
-				rep.Report, rep.Leads = export.ReportFiles(rep.Output, opts.Report), &totals.Leads
+				rep.Report, rep.Leads, rep.Details = export.ReportFiles(rep.Output, opts.Report), &totals.Leads, totals.Internal
 			}
 		}
 	}
@@ -584,12 +585,15 @@ func (a *app) runJob(ctx context.Context, s store.Store, e *engine.Engine, job m
 }
 
 // printLeads says where the security report is and how much there is to check.
-func printLeads(w io.Writer, files []string, leads *report.Counts) {
+func printLeads(w io.Writer, files []string, leads *report.Counts, details int) {
 	for _, f := range files {
 		fmt.Fprintf(w, "  Report        %s\n", f)
 	}
 	if leads != nil {
 		fmt.Fprintf(w, "  Leads         %d high, %d medium and %d low priority, to check by hand\n", leads.High, leads.Medium, leads.Low)
+	}
+	if details > 0 {
+		fmt.Fprintf(w, "  Internal      %d internal hosts, addresses, paths and other details\n", details)
 	}
 }
 
@@ -624,7 +628,7 @@ func (a *app) printReport(r runReport) {
 		fmt.Fprintf(w, "  Results       %s\n", r.Output)
 		fmt.Fprintf(w, "  Format        %s\n", strings.Join(r.Formats, ", "))
 	}
-	printLeads(w, r.Report, r.Leads)
+	printLeads(w, r.Report, r.Leads, r.Details)
 	switch r.State {
 	case model.JobPaused:
 		fmt.Fprintf(w, "The run is incomplete. Continue it with: orca jobs resume %s\n", r.Run)

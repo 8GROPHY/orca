@@ -55,6 +55,14 @@ type Endpoint struct {
 	Variants int              `json:"url_variants"`
 	Statuses []int            `json:"observed_statuses"`
 	Sources  []string         `json:"sources"`
+	Found    []Found          `json:"found"` // in the content of its responses
+}
+
+// Found is a value that a pattern extracted from the content of a page.
+type Found struct {
+	Rule  string `json:"rule"`
+	Value string `json:"value"`
+	Line  int    `json:"line"`
 }
 
 // host is what the report says about one host.
@@ -129,7 +137,7 @@ func NewCollector(root, spool string, formats []string, includeSecrets bool) (*C
 			return nil, errors.Join(err, c.Close())
 		}
 		c.csv = csv.NewWriter(c.csvFile)
-		if err := c.csv.Write([]string{"endpoint", "host", "path", "groups", "priority", "rules", "params", "url_variants", "observed_statuses", "sources"}); err != nil {
+		if err := c.csv.Write([]string{"endpoint", "host", "path", "groups", "priority", "rules", "params", "url_variants", "observed_statuses", "sources", "found"}); err != nil {
 			return nil, errors.Join(err, c.Close())
 		}
 	}
@@ -233,13 +241,16 @@ func (c *Collector) flush() error {
 	gone := analyze.NotFound(statuses)
 	e := Endpoint{Endpoint: c.show(cur.key), Host: cur.url.Host, Path: strings.TrimPrefix(c.show(cur.key), cur.url.Origin()), Groups: cur.set.IDs(),
 		Rules: []string{}, Params: append([]string{}, slices.Sorted(maps.Keys(cur.params))...), Variants: cur.variants,
-		Statuses: append([]int{}, statuses...), Sources: append([]string{}, slices.Sorted(maps.Keys(cur.sources))...)}
+		Statuses: append([]int{}, statuses...), Sources: append([]string{}, slices.Sorted(maps.Keys(cur.sources))...), Found: []Found{}}
 	for _, k := range slices.Sorted(maps.Keys(cur.hits)) {
 		h := cur.hits[k]
 		c.lead(h, cur.hitLines[k], cur.url.Host, statuses)
 		e.Priority = max(e.Priority, h.Rule.PriorityFor(gone))
 		if !slices.Contains(e.Rules, h.Rule.ID) {
 			e.Rules = append(e.Rules, h.Rule.ID)
+		}
+		if h.Rule.Where == analyze.InContent {
+			e.Found = append(e.Found, Found{Rule: h.Rule.ID, Value: h.Evidence, Line: cur.hitLines[k]})
 		}
 	}
 
@@ -268,8 +279,12 @@ func (c *Collector) flush() error {
 		}
 	}
 	if c.csv != nil {
+		var found []string
+		for _, f := range e.Found {
+			found = append(found, f.Rule+": "+f.Value)
+		}
 		return c.csv.Write([]string{e.Endpoint, e.Host, e.Path, strings.Join(e.Groups, " "), e.Priority.String(), strings.Join(e.Rules, " "),
-			cell(strings.Join(e.Params, " ")), strconv.Itoa(e.Variants), joinInts(e.Statuses, " "), strings.Join(e.Sources, " ")})
+			cell(strings.Join(e.Params, " ")), strconv.Itoa(e.Variants), joinInts(e.Statuses, " "), strings.Join(e.Sources, " "), strings.Join(found, "; ")})
 	}
 	return nil
 }

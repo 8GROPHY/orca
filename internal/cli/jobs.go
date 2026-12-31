@@ -234,9 +234,10 @@ func (a *app) resultsCmd() *cobra.Command {
 						Output string         `json:"output"`
 						Report []string       `json:"report,omitempty"`
 						Leads  *report.Counts `json:"leads,omitempty"`
-					}{j.ID, dir, files, leads})
+						Detail int            `json:"internal_details,omitempty"`
+					}{j.ID, dir, files, leads, totals.Internal})
 				}
-				printLeads(a.err, files, leads) // standard output stays the directory alone
+				printLeads(a.err, files, leads, totals.Internal) // standard output stays the directory alone
 				_, err = fmt.Fprintln(a.out, dir)
 				return err
 			})
