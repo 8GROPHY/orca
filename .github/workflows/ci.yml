@@ -19,8 +19,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
-          check-latest: true
+          go-version-file: go.mod # the oldest supported version
       - run: go vet ./...
       - run: go test ./...
 
@@ -30,8 +29,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
-          check-latest: true
+          go-version: stable
       - name: Formatting
         run: make lint
       - name: Module files are tidy
@@ -45,8 +43,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
-          check-latest: true
+          go-version: stable
       - name: Install the crawlers
         run: make tools
       - name: Allow the test site to use ports 80 and 443

@@ -89,7 +89,7 @@ ORCA runs these programs but does not include them. Install the ones you want an
 | GoSpider | 1.1.6 | `go install github.com/jaeles-project/gospider@v1.1.6` |
 | URLFinder | 0.0.3 | `go install github.com/projectdiscovery/urlfinder/cmd/urlfinder@v0.0.3` |
 
-Each project also publishes ready-made binaries. Antivirus software sometimes flags security tools; check such a file with its authors or your antivirus vendor before you allow it.
+Katana 1.9.0 needs Go 1.27.4 or later to install this way. Each project also publishes ready-made binaries. Antivirus software sometimes flags security tools; check such a file with its authors or your antivirus vendor before you allow it.
 
 Then check your setup:
 
