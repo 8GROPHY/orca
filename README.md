@@ -1,32 +1,92 @@
-# ORCA
+<div align="center">
 
-ORCA is a reconnaissance and attack surface intelligence engine for authorized security testing. It runs [Katana](https://github.com/projectdiscovery/katana), [GoSpider](https://github.com/jaeles-project/gospider) and [URLFinder](https://github.com/projectdiscovery/urlfinder) together, keeps the crawlers inside your authorized scope, and merges what they find into one clean, tree-shaped dataset.
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 640px)" srcset="docs/assets/still/hero-mobile.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/still/hero.svg">
+  <source media="(max-width: 640px)" srcset="docs/assets/hero-mobile.svg">
+  <img src="docs/assets/hero.svg" width="100%" alt="ORCA: scope-locked recon for bug bounty hunters. A scarred black orca with a glowing red eye sweeps the dark with sonar and locks onto a bug.">
+</picture>
 
+<br>
+
+[![CI](https://github.com/8GROPHY/orca/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/8GROPHY/orca/actions/workflows/ci.yml)
+[![Go 1.26 or later](https://img.shields.io/badge/Go-1.26%2B-3f5662?labelColor=24292e&logo=go&logoColor=white)](go.mod)
+[![Linux, macOS and Windows](https://img.shields.io/badge/runs%20on-Linux%20%7C%20macOS%20%7C%20Windows-3f5662?labelColor=24292e)](#install)
+[![MIT License](https://img.shields.io/badge/license-MIT-c93a20?labelColor=24292e)](LICENSE)
+
+**[Install](#install)** · **[Quick start](#quick-start)** · **[Use cases](#use-cases)** · **[Commands](#commands)** · **[Results](#results)** · **[Configuration](#configuration)** · **[Roadmap](#roadmap)** · **[Design](docs/SPEC.md)**
+
+</div>
+
+ORCA is a reconnaissance and attack surface intelligence engine for authorized security testing. It runs [Katana](https://github.com/projectdiscovery/katana), [GoSpider](https://github.com/jaeles-project/gospider) and [URLFinder](https://github.com/projectdiscovery/urlfinder) as one pack, keeps the crawlers inside your authorized scope, and merges what they find into one clean, tree-shaped dataset.
+
+> [!IMPORTANT]
 > **Only use ORCA on systems you are authorized to test.** You are responsible for following the rules of the program you work on.
 
-**Contents:** [Why ORCA](#why-orca) · [Features](#features) · [Install](#install) · [Quick start](#quick-start) · [Use cases](#use-cases) · [Commands](#commands) · [Results](#results) · [Configuration](#configuration) · [Build from source](#build-from-source) · [Limitations](#limitations) · [License](#license)
+<div align="center">
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/still/demo.svg">
+  <img src="docs/assets/demo.svg" width="760" alt="Terminal recording: the scope check refuses an excluded host, a run finds 15 unique URLs on 2 hosts with 61 requests sent and 12 blocked, and the results are printed as a tree.">
+</picture>
+<br>
+<sub>A real run against a local test site with simulated web archives. A few lines are left out.</sub>
+</div>
 
 ## Why ORCA
 
-Each crawler finds different URLs, prints them in its own format, and has its own idea of scope. Some follow a redirect to a host you may not touch. ORCA solves this in one place:
+Each crawler finds different URLs, prints them in its own format, and has its own idea of scope. Some follow a redirect to a host you may not touch. ORCA puts all of them behind one gate and turns their output into one record per URL.
 
-```
-targets ──> scope check ──> Katana, GoSpider ──> scope proxy ──> target
-                       └──> URLFinder ─────────> web archives
-                                   │
-                                   v
-            one record per URL ──> SQLite ──> TXT, JSONL, JSON, CSV
-```
+<div align="center">
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 640px)" srcset="docs/assets/still/workflow-mobile.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/still/workflow.svg">
+  <source media="(max-width: 640px)" srcset="docs/assets/workflow-mobile.svg">
+  <img src="docs/assets/workflow.svg" width="100%" alt="How ORCA works: targets pass a scope check. Katana and GoSpider reach the target only through the scope proxy, which refuses out-of-scope requests and redirects. URLFinder asks web archives. All findings become one record per URL in SQLite, exported as TXT, JSONL, JSON and CSV.">
+</picture>
+</div>
 
 ## Features
 
-- **Scope enforcement on every crawler request.** Katana and GoSpider can only reach the network through ORCA's local proxy, which refuses anything out of scope, including redirects. Exclusions always win.
-- **One record per URL**, with every tool, source and parent page that led to it.
-- **Tree-shaped results** per run, registered domain and host, or a flat layout.
-- **Runs that survive interruption.** Stop with Ctrl-C or lose power, then continue with `orca jobs resume`.
-- **Limits that hold across tools:** requests per second per host and in total, and a request budget per host.
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/assets/icons/scope.svg" width="48" height="48" alt=""><br>
+<b>Scope on every crawler request</b><br>
+Katana and GoSpider can only reach the network through ORCA's local proxy. It refuses anything out of scope, including redirects. Exclusions always win.
+</td>
+<td width="50%" valign="top">
+<img src="docs/assets/icons/merge.svg" width="48" height="48" alt=""><br>
+<b>One record per URL</b><br>
+Every URL is stored once, with each tool, source and parent page that led to it.
+</td>
+</tr>
+<tr>
+<td valign="top">
+<img src="docs/assets/icons/tree.svg" width="48" height="48" alt=""><br>
+<b>Results shaped like the target</b><br>
+Trees per run, registered domain and host. A flat layout is there if you prefer it.
+</td>
+<td valign="top">
+<img src="docs/assets/icons/resume.svg" width="48" height="48" alt=""><br>
+<b>Runs that survive interruption</b><br>
+Stop with Ctrl-C or lose power, then continue with <code>orca jobs resume</code>.
+</td>
+</tr>
+<tr>
+<td valign="top">
+<img src="docs/assets/icons/limits.svg" width="48" height="48" alt=""><br>
+<b>Limits that hold across tools</b><br>
+Requests per second per host and in total, and a request budget per host.
+</td>
+<td valign="top">
+<img src="docs/assets/icons/redact.svg" width="48" height="48" alt=""><br>
+<b>Careful with secrets</b><br>
+Exports replace passwords and sensitive parameter values with <code>REDACTED</code>.
+</td>
+</tr>
+</table>
+
 - **Follow-up crawling** of new in-scope hosts, and of in-scope links between hosts.
-- **Careful with secrets.** Exports replace passwords and sensitive parameter values with `REDACTED`.
 - **Safe by default.** Private and reserved addresses are refused unless your scope names them.
 - **One binary, no services.** Storage is a local SQLite file.
 
@@ -36,7 +96,7 @@ ORCA discovers and organizes. It does not exploit anything, and it does not clai
 
 ### 1. ORCA
 
-Download the archive for your system from the [releases page](../../releases) and check it against `checksums.txt`.
+Download the archive for your system from the [releases page](../../releases) and check it against `checksums.txt`. If your version isn't there, [build from source](#build-from-source).
 
 | System | File |
 |---|---|
@@ -47,7 +107,8 @@ Download the archive for your system from the [releases page](../../releases) an
 | macOS, Apple silicon | `orca_VERSION_macos_arm64.tar.gz` |
 | macOS, Intel | `orca_VERSION_macos_amd64.tar.gz` |
 
-**Linux**
+<details>
+<summary><b>Install on Linux</b></summary>
 
 ```sh
 sha256sum --check --ignore-missing checksums.txt
@@ -56,7 +117,10 @@ sudo install -m 755 orca_*_linux_amd64/orca /usr/local/bin/orca
 orca version
 ```
 
-**macOS**
+</details>
+
+<details>
+<summary><b>Install on macOS</b></summary>
 
 ```sh
 shasum -a 256 --check --ignore-missing checksums.txt
@@ -68,7 +132,10 @@ orca version
 
 The binaries are not signed by Apple. If macOS refuses to open a verified download, allow it under System Settings > Privacy & Security, or build from source.
 
-**Windows** (PowerShell)
+</details>
+
+<details>
+<summary><b>Install on Windows (PowerShell)</b></summary>
 
 ```powershell
 Get-FileHash .\orca_*_windows_amd64.zip      # compare with checksums.txt
@@ -78,6 +145,8 @@ cd .\orca_*_windows_amd64
 ```
 
 Add that folder to your `PATH` to run `orca` from anywhere. The binary is not signed, so SmartScreen may warn about it.
+
+</details>
 
 ### 2. The crawlers
 
@@ -301,9 +370,22 @@ make e2e        # the real crawlers against a local site; needs ports 80 and 443
 cmd/orca/       program entry point
 configs/        example configuration
 docs/SPEC.md    architecture and design
+docs/assets/    README artwork and the scripts that draw it
 internal/       scope engine, proxy, tool adapters, job engine, storage, exports, CLI
 scripts/        maintenance scripts
 ```
+
+## Roadmap
+
+| Stage | What it brings | Status |
+|---|---|---|
+| **Standalone engine** | Scope proxy, three crawlers, one dataset, tree-shaped exports | **Built** |
+| Distributed workers | One coordinator, many machines | Designed |
+| Endpoint intelligence | Classification and explained scoring | Designed |
+| History | Run comparison and schedules | Designed |
+| Hardening | OS-level sandbox and published benchmarks | Planned |
+
+The full design is in [docs/SPEC.md](docs/SPEC.md).
 
 ## Limitations
 
@@ -320,3 +402,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities as described in [
 ## License
 
 ORCA is released under the [MIT License](LICENSE). The licenses of the libraries in its binaries are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt). Katana, GoSpider and URLFinder are separate projects with their own licenses.
+
+<div align="center">
+<br>
+<img src="docs/assets/emblem.svg" width="132" alt="ORCA emblem: the orca inside a targeting reticle">
+<br>
+<b>Hunt deep. Stay in scope.</b>
+</div>

@@ -1,0 +1,46 @@
+$ orca scope check --program acme https://admin.example.test/
+OUT OF SCOPE: excluded by rule admin.example.test
+
+$ orca recon --program acme --target example.test --tree
+Started run-20261231-021648 for program acme (profile standard, scope revision 1)
+  completed gospider  example.test  21 findings, 21 requests
+  completed urlfinder example.test  3 findings, 0 requests
+  completed katana    example.test  15 findings, 12 requests
+  completed katana    api.example.test  3 findings, 5 requests
+  completed gospider  api.example.test  5 findings, 17 requests
+  completed gospider  https://api.example.test/v1/accounts and 1 more links  4 findings, 3 requests
+  completed katana    https://api.example.test/v1/accounts and 1 more links  3 findings, 3 requests
+
+Run run-20261231-021648: completed
+  Unique URLs   15 (15 endpoints on 2 hosts)
+    gospider    14
+    katana      14
+    urlfinder   2
+  Multi-tool    14 URLs found by more than one tool
+  Requests      61 sent, 12 blocked
+  Out of scope  6 URLs recorded, not crawled
+  Results       results/acme/run-20261231-021648
+
+$ orca results tree --run run-20261231-021648
+acme/run-20261231-021648
+└── example.test
+    ├── api.example.test
+    │   ├── graphql
+    │   └── v1
+    │       ├── accounts
+    │       ├── deep
+    │       ├── orders ?status
+    │       └── users ?id
+    └── example.test
+        ├── api
+        │   └── v2
+        │       ├── profile
+        │       └── upload
+        ├── from-robots
+        ├── go
+        ├── login
+        ├── old
+        │   └── report.php ?id
+        ├── search ?page&q
+        └── static
+            └── app.js
