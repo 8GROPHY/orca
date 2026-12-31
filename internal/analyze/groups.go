@@ -9,7 +9,8 @@ type Group struct {
 	Detail  string
 	Pattern string // like Rule.Pattern, applied to the path; empty for derived groups
 
-	re *regexp.Regexp
+	re    *regexp.Regexp
+	needs []string // see possible
 }
 
 // Grep returns a command that finds the group in a list of URLs.
@@ -56,7 +57,7 @@ func compileGroups(groups []Group) []*Group {
 	out := make([]*Group, len(groups))
 	for i := range groups {
 		if groups[i].Pattern != "" {
-			groups[i].re = regexp.MustCompile(groups[i].Pattern)
+			groups[i].re, groups[i].needs = regexp.MustCompile(groups[i].Pattern), needs(groups[i].Pattern)
 		}
 		out[i] = &groups[i]
 	}

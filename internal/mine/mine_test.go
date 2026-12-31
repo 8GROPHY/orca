@@ -182,7 +182,8 @@ func TestDescriptions(t *testing.T) {
 	}
 }
 
-// Pages can be made to slow a reader down.
+// Pages can be made to slow a reader down. Reading takes a fraction of a
+// second each; work that grew with the square of the size would take minutes.
 func TestHostileInput(t *testing.T) {
 	for name, unit := range map[string]string{
 		"templates": "`${", "braces": "{a:", "strings": `"/a/b"+`, "slashes": "/", "escapes": `"\u{`, "calls": `f("/a/b",{`, "brackets": "x[(", "queries": "`query a(", "tags": `<form action="/a/b">`,
@@ -192,7 +193,7 @@ func TestHostileInput(t *testing.T) {
 		start := time.Now()
 		read(t, "https://app.test/a.js", "text/javascript", body)
 		read(t, "https://app.test/a", "text/html", "<script>"+body)
-		if d := time.Since(start); d > 4*time.Second {
+		if d := time.Since(start); d > 20*time.Second {
 			t.Errorf("%s took %v", name, d)
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"modernc.org/sqlite"
@@ -25,6 +26,10 @@ import (
 // SQLite allows a single writer; reads use a small separate pool.
 type SQLite struct {
 	w, r *sql.DB
+
+	knownOnce sync.Once
+	known     *sql.Stmt // see KnownBefore
+	knownErr  error
 }
 
 var _ Store = (*SQLite)(nil)
@@ -503,9 +508,14 @@ func (s *SQLite) CommonAnswers(ctx context.Context, jobSeq int64) ([]model.Commo
 // KnownBefore implements Store.
 func (s *SQLite) KnownBefore(ctx context.Context, programID int64, endpoint string, t time.Time) (known bool, err error) {
 	// The variants of an endpoint follow it directly: '@' comes after '?'.
-	err = s.r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM urls WHERE program_id=?1 AND normalized=?2 AND first_seen<?3)
-		OR EXISTS (SELECT 1 FROM urls WHERE program_id=?1 AND normalized>=?2||'?' AND normalized<?2||'@' AND first_seen<?3)`,
-		programID, endpoint, ms(t)).Scan(&known)
+	s.knownOnce.Do(func() { // a run asks this for thousands of endpoints
+		s.known, s.knownErr = s.r.PrepareContext(context.WithoutCancel(ctx), `SELECT EXISTS (SELECT 1 FROM urls WHERE program_id=?1 AND normalized=?2 AND first_seen<?3)
+			OR EXISTS (SELECT 1 FROM urls WHERE program_id=?1 AND normalized>=?2||'?' AND normalized<?2||'@' AND first_seen<?3)`)
+	})
+	if s.knownErr != nil {
+		return false, s.knownErr
+	}
+	err = s.known.QueryRowContext(ctx, programID, endpoint, ms(t)).Scan(&known)
 	return known, err
 }
 

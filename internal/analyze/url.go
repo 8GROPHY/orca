@@ -68,6 +68,9 @@ func Path(u urlx.URL, registeredDomain string) (GroupSet, []Hit) {
 		if r.area && (script || static) {
 			continue // the scripts and images of an admin page are not the page
 		}
+		if !possible(text, r.needs) {
+			continue
+		}
 		loc := r.re.FindStringIndex(text)
 		if loc == nil {
 			continue
@@ -89,7 +92,7 @@ func Path(u urlx.URL, registeredDomain string) (GroupSet, []Hit) {
 		return set | 1<<groupStatic, hits
 	}
 	for i, g := range Groups {
-		if g.re != nil && g.re.MatchString(text) {
+		if g.re != nil && possible(text, g.needs) && g.re.MatchString(text) {
 			set |= 1 << i
 		}
 	}
@@ -172,7 +175,7 @@ func Query(r model.URLRecord) []Hit {
 			}
 			continue
 		}
-		if !rule.re.MatchString(low) {
+		if !possible(low, rule.needs) || !rule.re.MatchString(low) {
 			continue
 		}
 		names := paramNames(rule, full, low)
@@ -219,6 +222,9 @@ const maxNames = 5
 
 // paramNames lists the parameters that a rule matches.
 func paramNames(rule *Rule, text, low string) string {
+	if !possible(low, rule.needs) {
+		return ""
+	}
 	var out []string
 	for _, loc := range rule.re.FindAllStringIndex(low, maxNames) {
 		name := "user name and password"
