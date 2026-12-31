@@ -57,6 +57,7 @@ type Profile struct {
 	Retries            int      `yaml:"retries" json:"retries"`
 	JavaScript         bool     `yaml:"javascript" json:"javascript"`
 	Headless           bool     `yaml:"headless" json:"headless"`
+	SharePages         bool     `yaml:"share_pages" json:"share_pages"`
 	ExpandHosts        int      `yaml:"expand_hosts" json:"expand_hosts"`
 	FollowURLs         int      `yaml:"follow_urls" json:"follow_urls"`
 	ProbeURLs          int      `yaml:"probe_urls" json:"probe_urls"`
@@ -130,11 +131,11 @@ func Default() Config {
 		Output: Output{Dir: "results", Layout: LayoutFlat, ByTool: true},
 		Profiles: map[string]Profile{
 			"quick": {Tools: []string{"katana", "urlfinder"}, Depth: 2, Concurrency: 5, RatePerHost: 5, RateTotal: 20,
-				MaxRequestsPerHost: 500, Timeout: Duration(5 * time.Minute), Retries: 1, ExpandHosts: 2, FollowURLs: 20},
+				MaxRequestsPerHost: 500, Timeout: Duration(5 * time.Minute), Retries: 1, SharePages: true, ExpandHosts: 2, FollowURLs: 20},
 			"standard": {Tools: all, Depth: 3, Concurrency: 10, RatePerHost: 10, RateTotal: 50,
-				MaxRequestsPerHost: 5000, Timeout: Duration(20 * time.Minute), Retries: 2, JavaScript: true, ExpandHosts: 10, FollowURLs: 200},
+				MaxRequestsPerHost: 5000, Timeout: Duration(20 * time.Minute), Retries: 2, JavaScript: true, SharePages: true, ExpandHosts: 10, FollowURLs: 200},
 			"deep": {Tools: all, Depth: 5, Concurrency: 10, RatePerHost: 10, RateTotal: 50,
-				MaxRequestsPerHost: 50000, Timeout: Duration(90 * time.Minute), Retries: 2, JavaScript: true, ExpandHosts: 50, FollowURLs: 2000, ProbeURLs: 2000},
+				MaxRequestsPerHost: 50000, Timeout: Duration(90 * time.Minute), Retries: 2, JavaScript: true, SharePages: true, ExpandHosts: 50, FollowURLs: 2000, ProbeURLs: 2000},
 		},
 	}
 }

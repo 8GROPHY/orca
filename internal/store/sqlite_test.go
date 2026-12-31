@@ -147,6 +147,39 @@ func TestClaimIsExclusive(t *testing.T) {
 	}
 }
 
+func TestClaimTasksOfSomeTools(t *testing.T) {
+	s, _ := open(t)
+	ctx := t.Context()
+	j := newJob(t, s, model.Task{Tool: "a", Seed: "1"}, model.Task{Tool: "b", Seed: "2"}, model.Task{Tool: "c", Seed: "3"})
+	claim := func(tools ...string) (string, time.Duration) {
+		t.Helper()
+		x, wait, err := s.ClaimTask(ctx, j.Seq, tools...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if x == nil {
+			return "", wait
+		}
+		if x.Tool == "b" { // comes back later
+			x.State = model.TaskRetrying
+			if err := s.FinishTask(ctx, *x, time.Now().Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return x.Tool, wait
+	}
+	for _, c := range []struct {
+		tools []string
+		want  string
+		wait  bool
+	}{{[]string{"b", "x"}, "b", false}, {[]string{"b"}, "", true}, {[]string{"x"}, "", false}, {[]string{"c", "b"}, "c", false},
+		{[]string{"c", "b"}, "", true}, {[]string{"c"}, "", false}, {nil, "a", false}, {nil, "", true}} {
+		if got, wait := claim(c.tools...); got != c.want || (wait > 0) != c.wait {
+			t.Errorf("tools %q: claimed %q and wait %v, want %q", c.tools, got, wait, c.want)
+		}
+	}
+}
+
 func TestJobLeaseAndRecoveryAcrossRestart(t *testing.T) {
 	s, path := open(t)
 	j := newJob(t, s, model.Task{Tool: "t", Seed: "a"}, model.Task{Tool: "t", Seed: "b"})

@@ -21,10 +21,10 @@ import (
 
 // runTask executes a claimed task and records its outcome. It returns an
 // error only when the job as a whole cannot continue.
-func (x *execution) runTask(ctx context.Context, t model.Task) error {
+func (x *execution) runTask(ctx context.Context, t model.Task, slots chan struct{}, tell func(kind int, err error)) error {
 	start := time.Now()
 	s := &sink{x: x, tool: t.Tool, host: t.Host(), ctx: context.WithoutCancel(ctx), blocked: map[string]int{}}
-	res, err := x.execute(ctx, t, s)
+	res, err := x.execute(ctx, t, s, slots, tell)
 	if ferr := s.flush(); ferr != nil {
 		return fmt.Errorf("store results of %s: %w", t.Tool, ferr)
 	}
@@ -42,9 +42,9 @@ func (x *execution) runTask(ctx context.Context, t model.Task) error {
 	}
 	t.FinishedAt = time.Now()
 	t.Stats = model.TaskStats{
-		ToolVersion: x.Runner.Version(t.Tool), DurationMS: time.Since(start).Milliseconds(),
+		ToolVersion: x.Runner.Version(t.Tool), DurationMS: (time.Since(start) - s.waited).Milliseconds(),
 		Lines: res.Lines, Findings: res.Findings, Unparsed: res.Unparsed, TimedOut: res.TimedOut,
-		Invalid: s.invalid, OutOfScope: s.rejected, Requests: t.Stats.Requests + s.requests, Blocked: s.blocked, BudgetHit: s.budgetHit,
+		Invalid: s.invalid, OutOfScope: s.rejected, Requests: t.Stats.Requests + s.requests, Shared: t.Stats.Shared + s.shared, Blocked: s.blocked, BudgetHit: s.budgetHit,
 		CPUMillis: res.CPU.Milliseconds(), MaxRSSKBytes: res.MaxRSSKBytes, Warnings: slices.Concat(s.warnings, res.Warnings),
 	}
 	if ctx.Err() != nil {
@@ -85,7 +85,9 @@ func (x *execution) runTask(ctx context.Context, t model.Task) error {
 	return nil
 }
 
-func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res adapter.Result, err error) {
+// execute runs the tool of a task as soon as there is a free slot; see loop for
+// tell.
+func (x *execution) execute(ctx context.Context, t model.Task, s *sink, slots chan struct{}, tell func(kind int, err error)) (res adapter.Result, err error) {
 	// Scope is checked again here because it may have changed since planning.
 	if len(t.URLs) > 0 {
 		t.URLs = slices.DeleteFunc(t.URLs, func(u string) bool { return x.checkSeed(u) != nil })
@@ -99,12 +101,41 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res ada
 	} else if err := x.checkSeed(t.Seed); err != nil {
 		return res, err
 	}
+	var a adapter.Adapter
+	seed := t.Seed
+	if t.Tool != adapter.Builtin {
+		if a, err = adapter.Get(t.Tool); err != nil {
+			return res, adapter.Permanent(err)
+		}
+		if a.Mode() == adapter.Active && !strings.Contains(seed, "://") {
+			// Meanwhile, another task may start: a host that does not answer keeps
+			// no slot busy.
+			tell(taskAway, nil)
+			seed, err = x.probe(ctx, seed, t.Attempts, s)
+			tell(taskBack, nil)
+			var blocked *proxy.BlockedError
+			if errors.As(err, &blocked) && blocked.Kind == proxy.BlockBudget {
+				s.budgetHit = true
+				return res, nil
+			}
+			if err != nil {
+				return res, err
+			}
+		}
+	}
+	start := time.Now()
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return res, ctx.Err()
+	}
+	defer func() { <-slots }()
+	s.waited = time.Since(start)
+	if ctx.Err() != nil { // both were possible
+		return res, ctx.Err()
+	}
 	if t.Tool == adapter.Builtin {
 		return x.open(ctx, t, s)
-	}
-	a, err := adapter.Get(t.Tool)
-	if err != nil {
-		return res, adapter.Permanent(err)
 	}
 	dir, err := os.MkdirTemp("", "orca-task-")
 	if err != nil {
@@ -114,7 +145,7 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res ada
 
 	p := x.profile
 	spec := adapter.Spec{
-		Seed: t.Seed, URLs: t.URLs, Depth: p.Depth, RatePerSec: int(p.RatePerHost),
+		Seed: seed, URLs: t.URLs, Depth: p.Depth, RatePerSec: x.toolRate(),
 		// The proxy delays requests to keep the rate; too many in flight would
 		// only run into the tool's own request timeout.
 		Concurrency: min(p.Concurrency, max(1, int(p.RatePerHost*10))),
@@ -126,17 +157,6 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res ada
 			return res, err
 		}
 		defer px.Close()
-		if !strings.Contains(spec.Seed, "://") {
-			spec.Seed, err = x.probe(ctx, spec.Seed, t.Attempts, s)
-			var blocked *proxy.BlockedError
-			if errors.As(err, &blocked) && blocked.Kind == proxy.BlockBudget {
-				s.budgetHit = true
-				return res, nil
-			}
-			if err != nil {
-				return res, err
-			}
-		}
 		ca := filepath.Join(dir, "ca.pem")
 		if err := os.WriteFile(ca, x.gate.CertPEM(), 0o600); err != nil {
 			return res, err
@@ -161,6 +181,22 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink) (res ada
 		spec.ProxyURL = relay.URL()
 	}
 	return x.Runner.Run(ctx, t.Tool, spec, s.finding)
+}
+
+// toolRate is the limit for a crawler that has one of its own. The proxy
+// enforces the rate of the profile in any case. A crawler that also gets pages
+// from another one has to be faster than that, or it would wait for nothing.
+func (x *execution) toolRate() int {
+	crawlers := 0
+	for _, a := range x.tools {
+		if a.Mode() == adapter.Active {
+			crawlers++
+		}
+	}
+	if x.profile.SharePages && crawlers > 1 {
+		return int(x.profile.RatePerHost * 10)
+	}
+	return int(x.profile.RatePerHost)
 }
 
 func (x *execution) checkSeed(seed string) error {
@@ -226,12 +262,13 @@ type sink struct {
 	onlyNew  map[string]bool // see proxy.Hooks
 	answered int             // archive responses, set when a passive task ends
 	warnings []string
+	waited   time.Duration // for a free slot
 
 	mu                          sync.Mutex
 	batch                       model.Batch
 	err                         error
 	invalid, rejected, requests int64
-	observed                    int64
+	observed, shared            int64
 	blocked                     map[string]int
 	budgetHit                   bool
 	copies                      map[string]map[string]bool // addresses by the content of their page, see repeated
@@ -268,7 +305,7 @@ func (s *sink) add(u urlx.URL, source, parent string) error {
 }
 
 func (s *sink) hooks() proxy.Hooks {
-	return proxy.Hooks{
+	h := proxy.Hooks{
 		OnlyNew: s.onlyNew, Content: s.content, Named: s.named, Repeated: s.repeated,
 		Request: func() { s.mu.Lock(); s.requests++; s.mu.Unlock() },
 		Observe: func(o model.Observation) {
@@ -302,6 +339,15 @@ func (s *sink) hooks() proxy.Hooks {
 			}
 		},
 	}
+	if s.x.profile.SharePages {
+		h.Shared = func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.shared++
+			s.observed++ // the host answers
+		}
+	}
+	return h
 }
 
 func (s *sink) maybeFlush() error {
