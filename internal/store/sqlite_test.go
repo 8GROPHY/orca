@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -234,5 +235,19 @@ func TestVersion1DatabaseIsUpgraded(t *testing.T) {
 			t.Fatalf("existing data: %v", err)
 		}
 		s.Close()
+	}
+}
+
+func TestRelativePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	s, err := OpenSQLite(t.Context(), filepath.Join("data", "orca.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join("data", "orca.db")); err != nil {
+		t.Error(err)
 	}
 }

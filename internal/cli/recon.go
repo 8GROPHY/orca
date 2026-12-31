@@ -67,12 +67,22 @@ func (a *app) reconCmd() *cobra.Command {
 		rate                 float64
 		timeout              time.Duration
 		subdomains, headless bool
+		addToScope           bool
 		noExport             bool
 		of                   outputFlags
 	)
 	cmd := &cobra.Command{
 		Use: "recon", Short: "Discover URLs and endpoints of authorized targets", Args: cobra.NoArgs,
-		Example: `  orca recon --program example-program --input targets.txt --tree
+		Long: `Discover URLs and endpoints of authorized targets.
+
+Targets come from --target and --input. An input file has one domain, subdomain
+or URL per line; every one of them is crawled and gets its own results.
+
+Without --program, ORCA creates a program whose scope is exactly the targets
+you supplied. Other hosts that turn up are recorded, but never requested.`,
+		Example: `  orca recon --input subdomains.txt --tree
+  subfinder -d example.com -silent | orca recon --input - --tree
+  orca recon --program example-program --input targets.txt --tree
   orca recon --target example.com --tools katana --include-subdomains`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
@@ -130,14 +140,15 @@ func (a *app) reconCmd() *cobra.Command {
 			}
 
 			return a.withStore(ctx, func(s store.Store) error {
-				prog, err := a.reconProgram(ctx, s, program, ts, len(inputs) > 0, subdomains)
+				prog, err := a.reconProgram(ctx, s, programRequest{name: program, targets: ts,
+					typed: len(inputs) == 0 && len(ts) == 1, subdomains: subdomains, addToScope: addToScope})
 				if err != nil {
 					return err
 				}
 				e := a.engine(s, runner)
 				job, checked, err := e.Create(ctx, engine.Request{Program: prog, ProfileName: profileName,
 					Profile: p.Capped(a.cfg.Programs[prog.Name]), Resolve: a.cfg.Resolve, Targets: ts})
-				a.reportRejected(checked)
+				a.reportRejected(prog, checked)
 				if errors.Is(err, engine.ErrNoTargets) {
 					return &exitError{exitScope, err}
 				}
@@ -152,7 +163,7 @@ func (a *app) reconCmd() *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&program, "program", "", "program whose scope applies (required with --input)")
+	f.StringVar(&program, "program", "", "program whose scope applies (default: one that covers exactly the targets)")
 	f.StringArrayVar(&targets, "target", nil, "domain, subdomain or URL (repeatable)")
 	f.StringArrayVar(&inputs, "input", nil, "file with one target per line, an ORCA urls.jsonl, or - for standard input (repeatable)")
 	f.StringVar(&profileName, "profile", "", "quick, standard, deep or a custom profile")
@@ -162,7 +173,8 @@ func (a *app) reconCmd() *cobra.Command {
 	f.DurationVar(&timeout, "timeout", 0, "time limit of each tool execution, for example 10m")
 	f.IntVar(&workers, "workers", 0, "tool processes running at the same time")
 	f.BoolVar(&headless, "headless", false, "let Katana drive an installed Chrome")
-	f.BoolVar(&subdomains, "include-subdomains", false, "without --program: also authorize all subdomains of --target")
+	f.BoolVar(&subdomains, "include-subdomains", false, "when creating a program or with --add-to-scope: also authorize all subdomains of the targets")
+	f.BoolVar(&addToScope, "add-to-scope", false, "authorize the targets in a program that already exists; its exclusions still win")
 	f.BoolVar(&noExport, "no-export", false, "store results without writing files")
 	of.register(cmd)
 	return cmd
@@ -180,80 +192,172 @@ func (a *app) readTargets(path string) (ts []model.Target, err error) {
 	return target.Read(f)
 }
 
-// reconProgram returns the named program, or creates one whose scope is
-// exactly the single target the researcher typed.
-func (a *app) reconProgram(ctx context.Context, s store.Store, name string, ts []model.Target, fromFile, subdomains bool) (model.Program, error) {
-	if name != "" {
-		if subdomains {
-			return model.Program{}, usageError("--include-subdomains only applies without --program; use: orca scope add --program %s --include '*.DOMAIN'", name)
+// programRequest says which program a run belongs to.
+type programRequest struct {
+	name       string // empty: derive it from the targets
+	targets    []model.Target
+	typed      bool // exactly one target, given directly
+	subdomains bool
+	addToScope bool
+}
+
+// reconProgram returns the program of a run. Without a name it creates one
+// whose scope is exactly the targets the researcher supplied. The scope of an
+// existing program only grows when the researcher asks for it.
+func (a *app) reconProgram(ctx context.Context, s store.Store, r programRequest) (model.Program, error) {
+	name := r.name
+	if name == "" {
+		var err error
+		if name, err = programName(r.targets, r.typed); err != nil {
+			return model.Program{}, err
 		}
-		p, err := s.Program(ctx, name)
-		if errors.Is(err, store.ErrNotFound) {
-			return p, usageError("program %q does not exist; create it with: orca program create %s", name, name)
-		}
+	}
+	p, err := s.Program(ctx, name)
+	exists := err == nil
+	switch {
+	case errors.Is(err, store.ErrNotFound) && r.name != "":
+		return p, usageError("program %q does not exist; create it with: orca program create %s", name, name)
+	case err != nil && !errors.Is(err, store.ErrNotFound):
 		return p, err
-	}
-	if fromFile || len(ts) != 1 {
-		return model.Program{}, usageError("--program is required for --input and for more than one target, because the program defines what is authorized")
-	}
-	t := ts[0]
-	if t.Kind == target.KindInvalid {
-		return model.Program{}, usageError("target %q: %s", t.Original, t.Reason)
-	}
-	if err := config.ValidName(t.Host); err != nil {
-		return model.Program{}, usageError("cannot derive a program name from %s; use --program", t.Host)
-	}
-	p, err := s.Program(ctx, t.Host)
-	if err == nil {
-		if subdomains {
-			return p, usageError("program %s already exists; use: orca scope add --program %s --include '*.%s'", p.Name, p.Name, t.Host)
+	case exists && !r.addToScope:
+		if r.subdomains {
+			return p, usageError("program %s already exists, so --include-subdomains also needs --add-to-scope", name)
 		}
 		return p, nil
 	}
-	if !errors.Is(err, store.ErrNotFound) {
-		return p, err
-	}
-	texts := []string{t.Host}
-	if t.Kind == target.KindURL {
-		u, err := urlx.Parse(t.Value)
+	var current []model.ScopeRule
+	if exists {
+		rev, err := s.Scope(ctx, p.ID, 0)
 		if err != nil {
 			return p, err
 		}
-		if dir := u.Path[:strings.LastIndexByte(u.Path, '/')+1]; dir != "/" {
-			texts[0] = u.Origin() + dir
+		current = rev.Rules
+	}
+	// Parse the rules first, so that a bad target does not leave an empty
+	// program behind.
+	added, err := targetRules(r.targets, r.subdomains, current)
+	if err != nil {
+		return p, &exitError{exitUsage, err}
+	}
+	if !exists {
+		if p, err = s.CreateProgram(ctx, name); err != nil {
+			return p, err
 		}
 	}
-	if subdomains {
-		texts = append(texts, "*."+t.Host)
+	if len(added) == 0 {
+		return p, nil
 	}
-	var rules []model.ScopeRule
-	for _, text := range texts {
-		r, err := scope.ParseRule(text, false)
-		if err != nil {
-			return p, &exitError{exitUsage, err}
-		}
-		rules = append(rules, model.ScopeRule{Pattern: r.Pattern})
-	}
-	if p, err = s.CreateProgram(ctx, t.Host); err != nil {
+	if p.Revision, err = s.SetScope(ctx, p.ID, append(current, added...)); err != nil {
 		return p, err
 	}
-	if p.Revision, err = s.SetScope(ctx, p.ID, rules); err != nil {
+	if err := s.Audit(ctx, "", "scope_changed", fmt.Sprintf("program=%s revision=%d rules=%d", p.Name, p.Revision, len(current)+len(added))); err != nil {
 		return p, err
 	}
 	if !a.json {
-		fmt.Fprintf(a.err, "Created program %s with scope: %s\n", p.Name, strings.Join(texts, ", "))
+		text := fmt.Sprintf("%d rules from your targets (orca scope list --program %s shows them)", len(added), p.Name)
+		if len(added) <= 5 {
+			var patterns []string
+			for _, r := range added {
+				patterns = append(patterns, r.Pattern)
+			}
+			text = strings.Join(patterns, ", ")
+		}
+		if exists {
+			fmt.Fprintf(a.err, "Added to the scope of program %s: %s\n", p.Name, text)
+		} else {
+			fmt.Fprintf(a.err, "Created program %s with scope: %s\n", p.Name, text)
+		}
 	}
 	return p, nil
 }
 
-func (a *app) reportRejected(ts []model.Target) {
+// programName names the program of a run without --program: the host itself
+// for one typed target, otherwise the registered domain of the targets.
+func programName(ts []model.Target, typed bool) (string, error) {
+	domains := map[string]bool{}
+	for _, t := range ts {
+		switch {
+		case t.Kind == target.KindInvalid && typed:
+			return "", usageError("target %q: %s", t.Original, t.Reason)
+		case t.Kind == target.KindInvalid:
+		case typed:
+			domains[t.Host] = true
+		default:
+			domains[urlx.RegisteredDomain(t.Host)] = true
+		}
+	}
+	if len(domains) == 0 {
+		return "", usageError("none of the %d targets is a valid host or URL; the first one is %q: %s", len(ts), urlx.Redact(ts[0].Original), ts[0].Reason)
+	}
+	names := slices.SortedFunc(maps.Keys(domains), func(a, b string) int { // addresses last
+		if x, y := urlx.IsIP(a), urlx.IsIP(b); x != y {
+			if y {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	name := names[0]
+	if n := len(names) - 1; n > 0 {
+		name = fmt.Sprintf("%s-and-%d-more", name, n)
+	}
+	if err := config.ValidName(name); err != nil {
+		return "", usageError("cannot derive a program name from %s; use: orca program create NAME, then --program NAME --add-to-scope", names[0])
+	}
+	return name, nil
+}
+
+// targetRules returns the scope rules that authorize exactly the given
+// targets and are not in current yet.
+func targetRules(ts []model.Target, subdomains bool, current []model.ScopeRule) ([]model.ScopeRule, error) {
+	seen := map[model.ScopeRule]bool{}
+	for _, r := range current {
+		seen[r] = true
+	}
+	var out []model.ScopeRule
+	for _, t := range ts {
+		if t.Kind == target.KindInvalid {
+			continue
+		}
+		texts := []string{t.Host}
+		if t.Kind == target.KindURL {
+			u, err := urlx.Parse(t.Value)
+			if err != nil {
+				return nil, err
+			}
+			if dir := u.Path[:strings.LastIndexByte(u.Path, '/')+1]; dir != "/" {
+				texts[0] = u.Origin() + dir
+			}
+		}
+		if subdomains && !urlx.IsIP(t.Host) {
+			texts = append(texts, "*."+t.Host)
+		}
+		for _, text := range texts {
+			r, err := scope.ParseRule(text, false)
+			if err != nil {
+				return nil, err
+			}
+			if rule := (model.ScopeRule{Pattern: r.Pattern}); !seen[rule] {
+				seen[rule] = true
+				out = append(out, rule)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (a *app) reportRejected(p model.Program, ts []model.Target) {
 	if a.json {
 		return // manifest.json lists every target
 	}
-	n := 0
+	n, missing := 0, 0
 	for _, t := range ts {
 		if t.Accepted {
 			continue
+		}
+		if t.Reason == scope.ReasonNotIncluded {
+			missing++
 		}
 		if n++; n <= 10 {
 			fmt.Fprintf(a.err, "Skipped %q: %s\n", urlx.Redact(t.Original), t.Reason)
@@ -261,6 +365,9 @@ func (a *app) reportRejected(ts []model.Target) {
 	}
 	if n > 10 {
 		fmt.Fprintf(a.err, "Skipped %d more targets; manifest.json lists all of them.\n", n-10)
+	}
+	if missing > 0 {
+		fmt.Fprintf(a.err, "Program %s does not include %d of your targets. If you are authorized to test them, run again with --add-to-scope.\n", p.Name, missing)
 	}
 }
 
@@ -318,8 +425,22 @@ type runReport struct {
 	Run    string         `json:"run"`
 	State  model.JobState `json:"state"`
 	Output string         `json:"output,omitempty"`
+	Hosts  map[string]int `json:"host_status"` // number of hosts by outcome; see hosts.jsonl
 	Stats  model.JobStats `json:"stats"`
 	Error  string         `json:"error,omitempty"`
+}
+
+// report collects a stored run's statistics.
+func (a *app) report(ctx context.Context, s store.Store, job model.Job) (r runReport, err error) {
+	r = runReport{Run: job.ID, State: job.State, Hosts: map[string]int{}}
+	if r.Stats, err = s.Stats(ctx, job.Seq); err != nil {
+		return r, err
+	}
+	hosts, err := export.Hosts(ctx, s, job)
+	for _, h := range hosts {
+		r.Hosts[h.Status]++
+	}
+	return r, err
 }
 
 // runJob executes a job, exports what it has and maps the outcome to an exit
@@ -333,18 +454,19 @@ func (a *app) runJob(ctx context.Context, s store.Store, e *engine.Engine, job m
 		return runErr
 	}
 	ctx = context.WithoutCancel(ctx)
-	rep := runReport{Run: job.ID, State: state}
 	job, err := s.Job(ctx, job.ID)
 	if err != nil {
 		return errors.Join(runErr, err)
 	}
+	rep, err := a.report(ctx, s, job)
+	if err != nil {
+		return errors.Join(runErr, err)
+	}
+	rep.State = state
 	if !noExport {
 		if rep.Output, err = export.Write(ctx, s, job, opts); err != nil {
 			runErr = errors.Join(runErr, fmt.Errorf("results are stored, but the export failed: %w", err))
 		}
-	}
-	if rep.Stats, err = s.Stats(ctx, job.Seq); err != nil {
-		return errors.Join(runErr, err)
 	}
 	if runErr != nil {
 		rep.Error = runErr.Error()
@@ -378,6 +500,15 @@ func (a *app) printReport(r runReport) {
 	st := r.Stats
 	w := a.out
 	fmt.Fprintf(w, "\nRun %s: %s\n", r.Run, strings.ReplaceAll(string(r.State), "_", " "))
+	var parts []string
+	for _, status := range export.HostStatuses {
+		if n := r.Hosts[status]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, strings.ReplaceAll(status, "_", " ")))
+		}
+	}
+	if len(parts) > 0 {
+		fmt.Fprintf(w, "  Target hosts  %s\n", strings.Join(parts, ", "))
+	}
 	fmt.Fprintf(w, "  Unique URLs   %d (%d endpoints on %d hosts)\n", st.UniqueURLs, st.Endpoints, st.Hosts)
 	for _, tool := range slices.Sorted(maps.Keys(st.URLsByTool)) {
 		fmt.Fprintf(w, "    %-11s %d\n", tool, st.URLsByTool[tool])
@@ -399,6 +530,9 @@ func (a *app) printReport(r runReport) {
 	case model.JobPaused:
 		fmt.Fprintf(w, "The run is incomplete. Continue it with: orca jobs resume %s\n", r.Run)
 	case model.JobPartial, model.JobFailed:
+		if n := r.Hosts[export.HostNoAnswer]; n > 0 {
+			fmt.Fprintf(w, "Hosts without an answer: %d. Try them again with: orca jobs resume %s\n", n, r.Run)
+		}
 		fmt.Fprintf(w, "Some tasks did not finish. See: orca jobs status %s\n", r.Run)
 	}
 }

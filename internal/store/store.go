@@ -54,7 +54,8 @@ type Store interface {
 	FinishJob(ctx context.Context, jobSeq int64, owner string, state model.JobState, errText string) error
 	// CancelJob cancels an idle job at once and asks a running one to stop.
 	CancelJob(ctx context.Context, jobSeq int64) (model.JobState, error)
-	// RequeueTasks makes unfinished (and optionally failed) tasks claimable.
+	// RequeueTasks makes unfinished (and optionally failed or skipped) tasks
+	// claimable.
 	RequeueTasks(ctx context.Context, jobSeq int64, failed bool) (int64, error)
 	CancelTasks(ctx context.Context, jobSeq int64) error
 
@@ -82,6 +83,8 @@ type Store interface {
 	EachURL(ctx context.Context, jobSeq int64, f Filter, fn func(model.URLRecord) error) error
 	EachRejected(ctx context.Context, jobSeq int64, fn func(model.Rejected) error) error
 	Stats(ctx context.Context, jobSeq int64) (model.JobStats, error)
+	// URLsByHost counts a run's unique URLs per host.
+	URLsByHost(ctx context.Context, jobSeq int64) (map[string]int64, error)
 
 	Audit(ctx context.Context, jobID, event, detail string) error
 }

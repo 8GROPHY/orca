@@ -17,6 +17,7 @@ import (
 	"github.com/8GROPHY/orca/internal/model"
 	"github.com/8GROPHY/orca/internal/scope"
 	"github.com/8GROPHY/orca/internal/store"
+	"github.com/8GROPHY/orca/internal/target"
 	"github.com/8GROPHY/orca/internal/urlx"
 )
 
@@ -252,7 +253,7 @@ func (a *app) readLines(path string, fn func(string) error) error {
 		defer f.Close()
 		r = f
 	}
-	sc := bufio.NewScanner(r)
+	sc := bufio.NewScanner(target.Text(r))
 	var errs []error
 	for n := 1; sc.Scan(); n++ {
 		line := strings.TrimSpace(sc.Text())

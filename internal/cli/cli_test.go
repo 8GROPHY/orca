@@ -3,11 +3,15 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/8GROPHY/orca/internal/export"
 )
 
 func orca(t *testing.T, stdin string, args ...string) (int, string, string) {
@@ -97,8 +101,8 @@ func TestStandaloneWorkflow(t *testing.T) {
 
 func TestUsageErrors(t *testing.T) {
 	base := setup(t)
-	list := filepath.Join(t.TempDir(), "t.txt")
-	if err := os.WriteFile(list, []byte("example.com\n"), 0o600); err != nil {
+	bad := filepath.Join(t.TempDir(), "t.txt")
+	if err := os.WriteFile(bad, []byte("*.example.com\nexample.com/path\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -106,8 +110,9 @@ func TestUsageErrors(t *testing.T) {
 		args string
 	}{
 		{exitUsage, "recon --tools urlfinder"},
-		{exitUsage, "recon --tools urlfinder --input " + list},
-		{exitUsage, "recon --tools urlfinder --target example.com --target example.org"},
+		{exitUsage, "recon --tools urlfinder --input " + bad},
+		{exitUsage, "recon --tools urlfinder --target example.com/path"},
+		{exitUsage, "recon --tools urlfinder --target example.com --program nope --add-to-scope"},
 		{exitUsage, "recon --tools urlfinder --target example.com --program nope"},
 		{exitUsage, "recon --tools nmap --target example.com"},
 		{exitUsage, "recon --profile nope --target example.com"},
@@ -120,11 +125,86 @@ func TestUsageErrors(t *testing.T) {
 		{0, "program create acme"},
 		{exitScope, "recon --tools urlfinder --target example.com --program acme"},
 		{exitUsage, "scope add --program acme --include *"},
+		{exitUsage, "recon --tools urlfinder --target example.com --program acme --include-subdomains"},
 		{0, "version"},
 	} {
 		code, out, errOut := orca(t, "", append(base[:2:2], strings.Fields(c.args)...)...)
 		if code != c.code || (code != 0 && errOut == "") {
 			t.Errorf("orca %s exited with %d, want %d\n%s%s", c.args, code, c.code, out, errOut)
 		}
+	}
+	if _, out, _ := orca(t, "", append(base[:2:2], "program", "list")...); strings.Contains(out, "example") {
+		t.Errorf("a refused run left a program behind:\n%s", out)
+	}
+}
+
+func TestSubdomainList(t *testing.T) {
+	base := setup(t)
+	recon := func(want int, stdin string, args ...string) (runReport, string) {
+		t.Helper()
+		args = append(append(base[:2:2], "recon", "--tools", "urlfinder", "--tree", "--input", "-"), args...)
+		code, out, errOut := orca(t, stdin, args...)
+		if code != want {
+			t.Fatalf("exited with %d, want %d\n%s%s", code, want, out, errOut)
+		}
+		var rep runReport
+		if _, dir, ok := strings.Cut(out, "Results "); ok {
+			dir, _, _ = strings.Cut(dir, "\n")
+			rep.Output = strings.TrimSpace(dir)
+		}
+		return rep, errOut
+	}
+	scopeOf := func(program string) string {
+		t.Helper()
+		code, out, errOut := orca(t, "", append(base[:2:2], "scope", "list", "--program", program)...)
+		if code != 0 {
+			t.Fatal(errOut)
+		}
+		return strings.Join(strings.Fields(strings.TrimPrefix(out, "ACTION")), " ")
+	}
+
+	// The scope is exactly the list.
+	rep, _ := recon(0, "# from a file\nExample.com\napi.example.com\nexample.com\n*.example.com\nhttps://www.example.com/app/x?q=1\n")
+	if got, want := scopeOf("example.com"), "RULE include api.example.com include example.com include https://www.example.com/app/"; got != want {
+		t.Errorf("scope is %q, want %q", got, want)
+	}
+	b, err := os.ReadFile(filepath.Join(rep.Output, "hosts.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for line := range strings.Lines(string(b)) {
+		var h export.Host
+		if err := json.Unmarshal([]byte(line), &h); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%s %s %d", h.Host, h.Status, h.URLs))
+	}
+	if want := []string{"api.example.com archives_only 0", "example.com archives_only 1", "www.example.com skipped 1"}; !slices.Equal(got, want) {
+		t.Errorf("hosts %q, want %q", got, want)
+	}
+
+	// A longer list does not widen an existing scope by itself.
+	if _, msg := recon(0, "example.com\nnew.example.com\n"); !strings.Contains(msg, "Skipped \"new.example.com\"") || !strings.Contains(msg, "--add-to-scope") {
+		t.Errorf("no advice in %q", msg)
+	}
+	if code, _, errOut := orca(t, "", append(base[:2:2], "scope", "add", "--program", "example.com", "--exclude", "admin.example.com")...); code != 0 {
+		t.Fatal(errOut)
+	}
+	if _, msg := recon(0, "new.example.com\nadmin.example.com\n", "--add-to-scope"); !strings.Contains(msg, "\"admin.example.com\": excluded by rule") {
+		t.Errorf("an exclusion was overridden: %q", msg)
+	}
+	if got := scopeOf("example.com"); !strings.Contains(got, "include new.example.com") {
+		t.Errorf("scope is %q", got)
+	}
+
+	// Several registered domains, in the encoding of a PowerShell redirect.
+	utf16 := "\xff\xfe"
+	for _, c := range "a.example.org\r\nexample.co.uk\r\n192.0.2.7\r\n" {
+		utf16 += string([]byte{byte(c), 0})
+	}
+	recon(0, utf16, "--include-subdomains")
+	if got, want := scopeOf("example.co.uk-and-2-more"), "RULE include *.a.example.org include *.example.co.uk include 192.0.2.7/32 include a.example.org include example.co.uk"; got != want {
+		t.Errorf("scope is %q, want %q", got, want)
 	}
 }

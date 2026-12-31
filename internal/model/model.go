@@ -36,6 +36,7 @@ const (
 	TaskRetrying  TaskState = "retrying"
 	TaskCompleted TaskState = "completed"
 	TaskFailed    TaskState = "failed"
+	TaskSkipped   TaskState = "skipped" // the host has no address, so there is nothing to crawl
 	TaskCancelled TaskState = "cancelled"
 )
 
@@ -102,6 +103,14 @@ type Task struct {
 	Error      string    `json:"error,omitempty"`
 }
 
+// Host returns the host a task works on.
+func (t Task) Host() string {
+	if u, err := urlx.Parse(t.Seed); err == nil {
+		return u.Host
+	}
+	return t.Seed
+}
+
 // TaskStats describes one task's latest execution.
 type TaskStats struct {
 	ToolVersion  string         `json:"tool_version,omitempty"`
@@ -115,6 +124,7 @@ type TaskStats struct {
 	Blocked      map[string]int `json:"blocked_requests,omitempty"`
 	TimedOut     bool           `json:"timed_out,omitempty"`
 	BudgetHit    bool           `json:"budget_exhausted,omitempty"`
+	NoAnswer     bool           `json:"no_answer,omitempty"` // the target never responded
 	CPUMillis    int64          `json:"cpu_ms"`
 	MaxRSSKBytes int64          `json:"max_rss_kb"`
 	Warnings     []string       `json:"warnings,omitempty"`

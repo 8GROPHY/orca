@@ -9,6 +9,9 @@ import (
 	"io"
 	"strings"
 
+	"golang.org/x/text/encoding/unicode"
+	"golang.org/x/text/transform"
+
 	"github.com/8GROPHY/orca/internal/model"
 	"github.com/8GROPHY/orca/internal/urlx"
 )
@@ -66,13 +69,20 @@ func Parse(input string) model.Target {
 	return t
 }
 
+// Text decodes a text file as UTF-8, or as UTF-16 when it starts with that
+// byte order mark: Windows PowerShell 5 writes UTF-16 when output is
+// redirected to a file.
+func Text(r io.Reader) io.Reader {
+	return transform.NewReader(r, unicode.BOMOverride(transform.Nop))
+}
+
 // Read parses one target per line. It accepts plain hosts and URLs, comments
 // starting with '#', and JSON Lines with a "url", "host" or "input" field,
 // which covers ORCA's urls.jsonl and most reconnaissance tools. Lines that
 // are malformed become invalid targets instead of stopping the import.
 func Read(r io.Reader) ([]model.Target, error) {
 	var out []model.Target
-	br := bufio.NewReaderSize(r, maxLine)
+	br := bufio.NewReaderSize(Text(r), maxLine)
 	for n := 1; ; n++ {
 		line, err := br.ReadSlice('\n')
 		if errors.Is(err, bufio.ErrBufferFull) {
@@ -82,7 +92,7 @@ func Read(r io.Reader) ([]model.Target, error) {
 			out = append(out, model.Target{Original: fmt.Sprintf("line %d", n), Kind: KindInvalid, Reason: "line too long"})
 			line = nil
 		}
-		if s := strings.TrimSpace(strings.TrimPrefix(string(line), "\ufeff")); s != "" && s[0] != '#' {
+		if s := strings.TrimSpace(string(line)); s != "" && s[0] != '#' {
 			out = append(out, parseLine(s))
 		}
 		if errors.Is(err, io.EOF) {

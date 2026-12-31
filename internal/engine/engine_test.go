@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -214,6 +215,116 @@ func TestExhaustedRetriesAndUnreachableTargets(t *testing.T) {
 	dead := f.mustCreate([]string{"katana"}, "http://example.test:1/")
 	if st := f.run(t.Context(), dead.ID); st != model.JobFailed {
 		t.Errorf("unreachable target ended as %s", st)
+	}
+}
+
+func TestDeadHosts(t *testing.T) {
+	f := newFixture(t)
+	// Connecting to the broadcast address fails at once on every system.
+	f.setScope("example.test", "*.example.test", "127.0.0.1", "255.255.255.255")
+	f.runner.fn = func(_ context.Context, _ string, s adapter.Spec, _ int, emit func(string) error) (adapter.Result, error) {
+		return adapter.Result{}, emit(s.Seed + "found")
+	}
+	create := func(inputs ...string) model.Job {
+		t.Helper()
+		p := config.Default().Profiles["standard"]
+		p.Tools, p.RatePerHost, p.RateTotal, p.Retries = []string{"katana", "gospider"}, 1000, 10000, 2
+		var ts []model.Target
+		for _, in := range inputs {
+			ts = append(ts, target.Parse(in))
+		}
+		j, _, err := f.engine.Create(t.Context(), Request{Program: f.prog, ProfileName: "test", Profile: p, Targets: ts,
+			Resolve: map[string]string{"example.test": "127.0.0.1", "dead.example.test": "255.255.255.255", "inside.example.test": "10.0.0.1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	status := func(j model.Job) map[string]string {
+		t.Helper()
+		hosts, err := export.Hosts(t.Context(), f.store, j)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, h := range hosts {
+			out[h.Host] = h.Status
+		}
+		return out
+	}
+
+	j := create(f.base+"/", "inside.example.test", "dead.example.test")
+	if got := status(j); got["example.test"] != export.HostUnfinished {
+		t.Errorf("before the run: %v", got)
+	}
+	if st := f.run(t.Context(), j.ID); st != model.JobPartial {
+		t.Errorf("state %s", st)
+	}
+	want := map[string]string{"example.test": export.HostCrawled, "dead.example.test": export.HostNoAnswer, "inside.example.test": export.HostNoAddress}
+	if got := status(j); !maps.Equal(got, want) {
+		t.Errorf("hosts %v, want %v", got, want)
+	}
+	tasks, err := f.store.Tasks(t.Context(), j.Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes := map[string]int64{}
+	for _, x := range tasks {
+		if x.Host() == "inside.example.test" && x.Attempts != 1 {
+			t.Errorf("%s retried a host without an address", x.Tool)
+		}
+		if x.Host() != "example.test" {
+			probes[x.Host()] += int64(x.Attempts) // both tools keep their own count of attempts
+		}
+	}
+	if probes["dead.example.test"] != 6 || probes["inside.example.test"] != 2 {
+		t.Errorf("attempts %v", probes)
+	}
+	if n, err := f.store.RequeueTasks(t.Context(), j.Seq, true); err != nil || n != 4 {
+		t.Errorf("resuming retries %d tasks, want 4 (%v)", n, err)
+	}
+
+	// A name that leads nowhere is not a failure of the run.
+	j = create(f.base+"/", "inside.example.test")
+	if st := f.run(t.Context(), j.ID); st != model.JobCompleted {
+		t.Errorf("state %s", st)
+	}
+}
+
+func TestProbesAreSharedBetweenTools(t *testing.T) {
+	f := newFixture(t)
+	f.setScope("dead.example.test", "255.255.255.255")
+	set := settings{Profile: config.Default().Profiles["standard"], Resolve: map[string]string{"dead.example.test": "255.255.255.255"}}
+	gate, _, err := f.engine.newGate(t.Context(), model.Job{ProgramID: f.prog.ID}, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close()
+	x := &execution{Engine: f.engine, gate: gate, probes: map[string]*probe{}}
+	s := &sink{x: x, blocked: map[string]int{}}
+	for _, c := range []struct{ attempt, requests int }{{1, 2}, {1, 2}, {2, 4}, {2, 4}, {3, 6}, {1, 6}} { // https and http per round
+		if _, err := x.probe(t.Context(), "dead.example.test", c.attempt, s); !errors.Is(err, errNoAnswer) {
+			t.Fatalf("err %v", err)
+		}
+		if s.requests != int64(c.requests) {
+			t.Errorf("attempt %d: %d requests, want %d", c.attempt, s.requests, c.requests)
+		}
+	}
+}
+
+func TestToolsWorkOnDifferentHosts(t *testing.T) {
+	f := newFixture(t)
+	j := f.mustCreate([]string{"katana", "gospider"}, "b.example.test", "a.example.test")
+	var got []string
+	for range 4 {
+		x, _, err := f.store.ClaimTask(t.Context(), j.Seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, x.Tool+" "+x.Seed)
+	}
+	if want := []string{"katana a.example.test", "katana b.example.test", "gospider a.example.test", "gospider b.example.test"}; !slices.Equal(got, want) {
+		t.Errorf("order %q, want %q", got, want)
 	}
 }
 
@@ -447,7 +558,7 @@ func TestResultsDoNotDependOnWorkersOrLayout(t *testing.T) {
 			}
 		}
 		for p, c := range flat {
-			if tp := filepath.Join("_all", p); p != "out-of-scope.jsonl" && tree[tp] != c {
+			if tp := filepath.Join("_all", p); p != "out-of-scope.jsonl" && p != "hosts.jsonl" && tree[tp] != c {
 				t.Errorf("flat %s differs from tree %s", p, tp)
 			}
 		}

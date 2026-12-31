@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,10 @@ import (
 	"github.com/8GROPHY/orca/internal/cli"
 )
 
-const loopback = "127.77.0.1"
+const (
+	loopback     = "127.77.0.1"
+	deadLoopback = "127.77.0.2" // nothing listens here
+)
 
 type site struct {
 	mu   sync.Mutex
@@ -120,7 +124,10 @@ func read(t *testing.T, parts ...string) string {
 	return string(b)
 }
 
-func TestRealTools(t *testing.T) {
+// workspace starts the site and the archive, and returns a function that runs
+// ORCA with its own database and results directory.
+func workspace(t *testing.T) (*site, func(stdin string, args ...string) (int, string)) {
+	t.Helper()
 	if os.Getenv("ORCA_E2E") == "" {
 		t.Skip("set ORCA_E2E=1 to run")
 	}
@@ -132,15 +139,60 @@ func TestRealTools(t *testing.T) {
 	for _, h := range []string{"example.test", "api.example.test", "admin.example.test", "out.test", "cdn.test", "shop.other.test"} {
 		fmt.Fprintf(&resolve, "  %s: %s\n", h, loopback)
 	}
+	fmt.Fprintf(&resolve, "  dead.example.test: %s\n  inside.example.test: 10.0.0.1\n", deadLoopback)
 	if err := os.WriteFile(conf, []byte("data_dir: "+dir+"/data\noutput: {dir: "+dir+"/results}\nresolve:\n"+resolve.String()+
 		"profiles:\n  e2e: {rate_per_host: 200, rate_total: 500, timeout: 40s, retries: 0, expand_hosts: 5}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	base := []string{"--config", conf}
-	run := func(stdin string, args ...string) (int, string) {
-		return orca(t, stdin, append(slices.Clone(base), args...)...)
+	return s, func(stdin string, args ...string) (int, string) {
+		return orca(t, stdin, append([]string{"--config", conf}, args...)...)
 	}
+}
 
+func TestSubdomainList(t *testing.T) {
+	s, run := workspace(t)
+	// The addresses are listed too, because the test site is on loopback.
+	list := strings.Join([]string{"example.test", "API.example.test", "shop.other.test", "api.example.test", "dead.example.test",
+		"inside.example.test", loopback, deadLoopback}, "\n")
+	code, out := run(list, "--json", "recon", "--input", "-", "--tools", "katana,gospider", "--profile", "e2e", "--tree")
+	if code != 3 { // one host does not answer
+		t.Fatalf("exit code %d, want 3 (partially completed)", code)
+	}
+	var rep struct {
+		Output string
+		Hosts  map[string]int `json:"host_status"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int{"crawled": 4, "no_answer": 2, "no_address": 1}; !maps.Equal(rep.Hosts, want) {
+		t.Errorf("hosts %v, want %v\n%s", rep.Hosts, want, read(t, rep.Output, "hosts.jsonl"))
+	}
+	for p, want := range map[string]string{
+		"example.test/example.test":     "https://example.test/login",
+		"example.test/api.example.test": "https://api.example.test/v1/deep", // reached through a link on example.test
+		"other.test/shop.other.test":    "https://shop.other.test/cart",
+	} {
+		if !strings.Contains(read(t, rep.Output, p, "urls.txt"), want+"\n") {
+			t.Errorf("%s has no %s", p, want)
+		}
+	}
+	// A linked subdomain that is not on the list is recorded, never requested.
+	if !strings.Contains(read(t, rep.Output, "out-of-scope.jsonl"), "https://admin.example.test/dashboard") {
+		t.Error("the unlisted subdomain was not recorded")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for h := range s.hits {
+		host, _, _ := strings.Cut(h, "/")
+		if !slices.Contains([]string{"example.test", "api.example.test", "shop.other.test", loopback}, host) {
+			t.Errorf("a host that is not on the list was requested: %s", h)
+		}
+	}
+}
+
+func TestRealTools(t *testing.T) {
+	s, run := workspace(t)
 	if c, _ := run("", "program", "create", "acme"); c != 0 {
 		t.Fatal("program create failed")
 	}

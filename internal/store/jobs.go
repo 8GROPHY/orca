@@ -185,8 +185,8 @@ func cancelTasks(ctx context.Context, x interface {
 
 // RequeueTasks implements Store.
 func (s *SQLite) RequeueTasks(ctx context.Context, jobSeq int64, failed bool) (int64, error) {
-	res, err := s.w.ExecContext(ctx, `UPDATE tasks SET state='queued', not_before=0, attempts=CASE state WHEN 'failed' THEN 0 WHEN 'running' THEN max(attempts-1,0) ELSE attempts END
-		WHERE job=? AND (state IN ('running','retrying') OR (? AND state='failed'))`, jobSeq, failed)
+	res, err := s.w.ExecContext(ctx, `UPDATE tasks SET state='queued', not_before=0, attempts=CASE state WHEN 'failed' THEN 0 WHEN 'skipped' THEN 0 WHEN 'running' THEN max(attempts-1,0) ELSE attempts END
+		WHERE job=? AND (state IN ('running','retrying') OR (? AND state IN ('failed','skipped')))`, jobSeq, failed)
 	if err != nil {
 		return 0, err
 	}
@@ -228,6 +228,24 @@ func (s *SQLite) FinishTask(ctx context.Context, t model.Task, notBefore time.Ti
 	_, err = s.w.ExecContext(ctx, "UPDATE tasks SET state=?, not_before=?, finished_at=?, stats=?, error=?, attempts=? WHERE id=? AND state='running'",
 		string(t.State), nb, timeOrNil(t.FinishedAt), string(stats), t.Error, t.Attempts, t.ID)
 	return err
+}
+
+// URLsByHost implements Store.
+func (s *SQLite) URLsByHost(ctx context.Context, jobSeq int64) (map[string]int64, error) {
+	type count struct {
+		host string
+		n    int64
+	}
+	counts, err := collect(ctx, s.r, "SELECT u.host, count(DISTINCT u.id) FROM discoveries d JOIN urls u ON u.id=d.url_id WHERE d.job=? GROUP BY u.host",
+		func(sc interface{ Scan(...any) error }) (c count, err error) {
+			err = sc.Scan(&c.host, &c.n)
+			return c, err
+		}, jobSeq)
+	out := make(map[string]int64, len(counts))
+	for _, c := range counts {
+		out[c.host] = c.n
+	}
+	return out, err
 }
 
 // CountExpanded implements Store.

@@ -22,6 +22,9 @@ Ambiguities, and how they are resolved:
 |---|---|
 | Does `*.example.com` include `example.com`? | No. Add both rules. This is the conservative reading of common program wording |
 | `orca recon --target X` without `--program` | An implicit program is created whose scope is exactly X. Subdomains need `--include-subdomains` |
+| `orca recon --input LIST` without `--program` | The same: the implicit program covers exactly the listed hosts and URLs. It is named after their registered domain, or `<first domain>-and-<n>-more` for several |
+| The program already exists, but a target is not in its scope | The target is skipped. Only `--add-to-scope` extends a scope during a run, and exclusions still win |
+| Is a subdomain that does not exist a failure? | No. Its crawl tasks are `skipped` and do not make the run partial. A host that exists but does not answer is a failure, because a later try may succeed |
 | Job versus reconnaissance session | One run is one job. The run ID names both |
 | How do discovered subdomains get crawled? | Each crawl task stays on one host. ORCA schedules newly found in-scope hosts itself, up to a profile limit |
 | Is an execution timeout a failure? | With results: completed and flagged `timed_out`, so the job is partially completed. Without results: retried |
@@ -71,7 +74,7 @@ Distributed mode **[P2]** splits this at the task boundary. The coordinator owns
 | `internal/cli` | Commands, flags, exit codes, output formatting |
 | `internal/config` | Defaults, YAML, environment, flags; validation; profiles |
 | `internal/scope` | Rule parsing, policy decisions, reserved-address guard |
-| `internal/target` | Input parsing: lists, stdin, previous exports |
+| `internal/target` | Input parsing: lists (UTF-8 or UTF-16), stdin, previous exports |
 | `internal/urlx` | URL parsing, normalization, registered domain, redaction |
 | `internal/adapter` | Tool interface, process runner, the three adapters |
 | `internal/proxy` | Scope-enforcing forward proxy |
@@ -212,6 +215,7 @@ job:  pending -> running -> completed | partially_completed | failed
 task: queued -> running -> completed
          ^         |-----> retrying -> running
          |         |-----> failed
+         |         |-----> skipped
          +-- resume/expired lease           cancel -> cancelled
 ```
 
@@ -219,6 +223,8 @@ task: queued -> running -> completed
 
 - Task claims are atomic. `(job, tool, seed)` is unique, so a task cannot be scheduled twice.
 - Failed tasks retry with exponential backoff up to the profile limit. Permanent errors, such as a missing tool, do not retry.
+- Before a crawl of a host, ORCA looks for a scheme that answers, HTTPS first. All tools share the outcome, so a dead host is contacted once per attempt and not once per attempt and tool. If the name does not resolve, or only to reserved addresses that the scope does not authorize, the task is `skipped` without a retry.
+- Tasks run tool by tool: every target with the first tool, then every target with the next. Tools running at the same time then work on different hosts and do not share one host's rate limit.
 - The running process renews a lease on the job. If it crashes, the lease expires and `orca jobs resume` re-queues only unfinished tasks.
 - Ctrl-C stops the tools, saves what they produced and pauses the job.
 - Hosts are expanded in waves. When all tasks finish, new in-scope hosts are ranked (seen by an active crawler first, then by number of tools, then by name) and the first N are scheduled. This keeps selection independent of timing.
@@ -268,7 +274,7 @@ Tree layout follows the requested structure. Flat layout writes the same files a
 
 ```
 results/<program>/<run>/
-  manifest.json  summary.json  out-of-scope.jsonl
+  manifest.json  summary.json  hosts.jsonl  out-of-scope.jsonl
   _all/                  urls.txt urls.jsonl endpoints.jsonl javascript.txt
                          parameterized.txt urls.tree.txt urls.tree.json
   <registered domain>/
@@ -277,6 +283,7 @@ results/<program>/<run>/
       by-tool/<tool>.txt
 ```
 
+- **Accounted for:** `hosts.jsonl` has one line for every target host, with its outcome, the reason if it was not crawled, and its number of URLs.
 - **Deterministic:** the store is read in a total order, and output contains no export timestamp. Exporting the same run twice gives identical bytes.
 - **Atomic:** files are built in a staging directory that is renamed into place. An existing run directory is never replaced without `--force`.
 - **Safe names:** directory names come from validated A-label hosts. Reserved names, over-long names and IPv6 literals get a hash suffix.

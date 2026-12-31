@@ -343,6 +343,21 @@ func (w *writer) finish(ctx context.Context, s store.Store, job model.Job) error
 	if err := errors.Join(err, oos.close()); err != nil {
 		return err
 	}
+	hosts, err := Hosts(ctx, s, job)
+	if err != nil {
+		return err
+	}
+	hf, err := create(filepath.Join(w.root, "hosts.jsonl"))
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, h := range hosts {
+		errs = append(errs, hf.json(h))
+	}
+	if err := errors.Join(append(errs, hf.close())...); err != nil {
+		return err
+	}
 	m := manifest{Schema: 1, Program: job.Program, Run: job.ID, State: job.State, Complete: complete, ScopeRevision: job.ScopeRevision,
 		Normalization: urlx.NormalizationVersion, Profile: job.Profile, Settings: job.Settings, CreatedAt: stamp(job.CreatedAt),
 		StartedAt: stamp(job.StartedAt), FinishedAt: stamp(job.FinishedAt), Layout: w.o.Layout, Formats: sorted(w.o.Formats),

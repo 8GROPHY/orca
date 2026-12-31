@@ -30,6 +30,10 @@ var _ Store = (*SQLite)(nil)
 
 // OpenSQLite opens or creates the database file, readable only by its owner.
 func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
+	path, err := filepath.Abs(path) // a file: URI has no relative form
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}

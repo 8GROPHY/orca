@@ -35,8 +35,10 @@ type execution struct {
 }
 
 type probe struct {
-	mu  sync.Mutex
-	url string
+	mu     sync.Mutex
+	url    string
+	err    error // outcome of the latest failed round
+	rounds int   // failed rounds so far
 }
 
 // Run executes a pending, paused or interrupted job until it finishes, the
