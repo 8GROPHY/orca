@@ -29,7 +29,7 @@ type execution struct {
 	gate     *proxy.Gate
 	policies []*scope.Policy
 	tools    []adapter.Adapter
-	content  bool // read responses for the report
+	pages    pages
 
 	progressMu sync.Mutex
 
@@ -93,7 +93,8 @@ func (e *Engine) Run(ctx context.Context, job model.Job) (model.JobState, error)
 	var hb sync.WaitGroup
 	hb.Go(func() { e.heartbeat(runCtx, stop, job.Seq, owner, ttl) })
 
-	x := &execution{Engine: e, job: job, profile: profile, gate: gate, policies: policies, tools: tools, content: e.ReadContent || set.ReadContent, probes: map[string]*probe{}}
+	x := &execution{Engine: e, job: job, profile: profile, gate: gate, policies: policies, tools: tools, probes: map[string]*probe{},
+		pages: pages{title: map[string]string{}, ranBy: map[string]urlx.URL{}}}
 	loopErr := x.loop(runCtx)
 	cause := context.Cause(runCtx)
 	stop(nil)
@@ -228,12 +229,15 @@ func (x *execution) loop(ctx context.Context) error {
 }
 
 // expand schedules what the finished wave discovered: first new in-scope
-// hosts, then links to known hosts that no crawl of those hosts has opened.
+// hosts, then links to known hosts that no crawl of those hosts has opened,
+// then source maps, and last the endpoints that nothing has opened.
 func (x *execution) expand(ctx context.Context) (bool, error) {
-	if more, err := x.expandHosts(ctx); more || err != nil {
-		return more, err
+	for _, next := range []func(context.Context) (bool, error){x.expandHosts, x.followLinks, x.openSourceMaps, x.probeEndpoints} {
+		if more, err := next(ctx); more || err != nil {
+			return more, err
+		}
 	}
-	return x.followLinks(ctx)
+	return false, nil
 }
 
 // maxURLsPerTask bounds how much work one timeout or retry affects.
@@ -247,7 +251,7 @@ var staticExtensions = map[string]bool{
 }
 
 func (x *execution) followLinks(ctx context.Context) (bool, error) {
-	used, err := x.Store.CountFollowed(ctx, x.job.Seq)
+	used, err := x.Store.CountFollowed(ctx, x.job.Seq, "")
 	if err != nil || used >= x.profile.FollowURLs {
 		return false, err
 	}
@@ -308,7 +312,7 @@ func (x *execution) expandHosts(ctx context.Context) (bool, error) {
 	if len(active) == 0 {
 		return false, nil
 	}
-	hosts, err := x.Store.CandidateHosts(ctx, x.job.Seq, active)
+	hosts, err := x.Store.CandidateHosts(ctx, x.job.Seq, append(active, adapter.Builtin))
 	if err != nil {
 		return false, err
 	}

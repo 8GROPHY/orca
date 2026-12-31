@@ -201,38 +201,49 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, raw string) {
 	w.WriteHeader(resp.StatusCode)
 	body := io.LimitReader(resp.Body, p.limit)
 	if p.hooks.Content != nil && r.Method != http.MethodHead {
-		c := &capture{r: body}
+		c := &capture{r: body, limit: captureLimit(r.URL)}
 		body = c
 		// Also when the tool hangs up early: what it read was read.
-		defer func() { p.content(c, r, resp, raw) }()
+		defer func() { p.hooks.content(c, r.Method, resp, raw) }()
 	}
 	if _, err := io.Copy(w, body); err != nil {
 		panic(http.ErrAbortHandler)
 	}
 }
 
-func (p *Proxy) content(c *capture, r *http.Request, resp *http.Response, raw string) {
+func (h Hooks) content(c *capture, method string, resp *http.Response, raw string) {
 	u, err := urlx.Parse(raw)
 	if err != nil {
 		return // the gate parsed the same text before
 	}
-	p.hooks.Content(Content{URL: u, Method: r.Method, Status: resp.StatusCode, Type: resp.Header.Get("Content-Type"),
-		Encoding: resp.Header.Get("Content-Encoding"), Body: c.buf.Bytes(), Truncated: !c.complete || c.dropped})
+	h.Content(Content{URL: u, Method: method, Status: resp.StatusCode, Header: resp.Header, Body: c.buf.Bytes(), Truncated: !c.complete || c.dropped})
 }
 
-// maxCapture bounds the memory used to keep a copy of one response.
-const maxCapture = 4 << 20
+// Bounds of the memory used to keep a copy of one response. Source maps hold
+// all sources of an app in one file.
+const (
+	maxCapture    = 4 << 20
+	maxCaptureMap = 16 << 20
+)
 
-// capture keeps a copy of the first maxCapture bytes that are read.
+func captureLimit(u *url.URL) int {
+	if strings.HasSuffix(strings.ToLower(u.Path), ".map") {
+		return maxCaptureMap
+	}
+	return maxCapture
+}
+
+// capture keeps a copy of the first bytes that are read.
 type capture struct {
 	r                 io.Reader
+	limit             int
 	buf               bytes.Buffer
 	complete, dropped bool
 }
 
 func (c *capture) Read(b []byte) (int, error) {
 	n, err := c.r.Read(b)
-	keep := min(n, maxCapture-c.buf.Len())
+	keep := min(n, c.limit-c.buf.Len())
 	c.buf.Write(b[:keep])
 	c.dropped = c.dropped || keep < n
 	c.complete = errors.Is(err, io.EOF)

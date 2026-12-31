@@ -16,9 +16,6 @@ import (
 )
 
 const (
-	// MaxContent is how much of a response is read, before and after
-	// decompression.
-	MaxContent = 4 << 20
 	// maxPerRule is how many different matches of a rule one response reports,
 	// and maxDetails is the same for internal details.
 	maxPerRule = 5
@@ -35,28 +32,27 @@ func MediaType(contentType string) bool {
 	return kind == "audio" || kind == "video" || kind == "font" || kind == "image" && !strings.HasPrefix(sub, "svg")
 }
 
-// Content applies the content rules to the body of a response from a host.
-// encoding is its Content-Encoding, and truncated says that body is not
-// complete.
-func Content(host string, body []byte, contentType, encoding string, truncated bool) (model.ContentState, []model.ContentMatch) {
+// Text returns the text of a response, up to limit bytes, and how much of it
+// could be read. encoding is its Content-Encoding, and truncated says that body
+// is not complete. The text is empty when there is nothing to read.
+func Text(body []byte, contentType, encoding string, truncated bool, limit int) ([]byte, model.ContentState) {
 	if MediaType(contentType) {
-		return model.ContentMedia, nil
+		return nil, model.ContentMedia
 	}
-	body, cut, ok := decode(body, encoding)
+	body, cut, ok := decode(body, encoding, limit)
 	if !ok {
-		return model.ContentUnreadable, nil
+		return nil, model.ContentUnreadable
 	}
 	if bytes.IndexByte(body[:min(len(body), 1024)], 0) >= 0 {
-		return model.ContentMedia, nil // binary, whatever it was called
+		return nil, model.ContentMedia // binary, whatever it was called
 	}
-	state := model.ContentRead
 	if cut || truncated {
-		state = model.ContentPartial
+		return body, model.ContentPartial
 	}
-	return state, match(host, body)
+	return body, model.ContentRead
 }
 
-func decode(body []byte, encoding string) (out []byte, cut, ok bool) {
+func decode(body []byte, encoding string, limit int) (out []byte, cut, ok bool) {
 	if len(body) == 0 {
 		return nil, false, true
 	}
@@ -77,15 +73,16 @@ func decode(body []byte, encoding string) (out []byte, cut, ok bool) {
 	if err != nil {
 		return nil, false, false
 	}
-	out, err = io.ReadAll(io.LimitReader(r, MaxContent+1))
-	if len(out) > MaxContent {
-		return out[:MaxContent], true, true
+	out, err = io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if len(out) > limit {
+		return out[:limit], true, true
 	}
 	// A broken stream still yields what came before the damage.
 	return out, err != nil, err == nil || len(out) > 0
 }
 
-func match(host string, body []byte) []model.ContentMatch {
+// Content applies the content rules to the text of a response from a host.
+func Content(host string, body []byte) []model.ContentMatch {
 	var out []model.ContentMatch
 	folded := foldASCII(body)
 	spans := hints.spans(body, folded)

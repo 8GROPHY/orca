@@ -262,6 +262,23 @@ func (s *SQLite) Scope(ctx context.Context, programID int64, revision int) (mode
 	return out, err
 }
 
+// ScopeRevisions implements Store.
+func (s *SQLite) ScopeRevisions(ctx context.Context, programID int64) ([]model.ScopeRevision, error) {
+	revs, err := collect(ctx, s.r, "SELECT revision, created_at FROM scope_revisions WHERE program_id=? ORDER BY revision",
+		func(sc interface{ Scan(...any) error }) (r model.ScopeRevision, err error) {
+			var at int64
+			err = sc.Scan(&r.Revision, &at)
+			r.CreatedAt = msTime(at)
+			return r, err
+		}, programID)
+	for i := range revs {
+		if err == nil {
+			revs[i].Rules, err = readRules(ctx, s.r, programID, revs[i].Revision)
+		}
+	}
+	return revs, err
+}
+
 // Ingestion.
 
 // Ingest implements Store. Merges use min, max and set union, so the result
@@ -271,6 +288,19 @@ func (s *SQLite) Ingest(ctx context.Context, jobSeq, programID int64, b model.Ba
 		return nil
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error { return ingest(ctx, tx, jobSeq, programID, b) })
+}
+
+// span is a period in milliseconds.
+type span struct {
+	first, last int64
+	ok          bool
+}
+
+func (s span) add(t int64) span {
+	if !s.ok {
+		return span{t, t, true}
+	}
+	return span{min(s.first, t), max(s.last, t), true}
 }
 
 func ingest(ctx context.Context, tx *sql.Tx, jobSeq, programID int64, b model.Batch) (err error) {
@@ -293,34 +323,49 @@ func ingest(ctx context.Context, tx *sql.Tx, jobSeq, programID int64, b model.Ba
 	putObs := prep(`INSERT INTO observations(job, url_id, method, status, content_type) VALUES(?,?,?,?,?)
 		ON CONFLICT DO UPDATE SET content_type=max(content_type, excluded.content_type)`)
 	putRej := prep(`INSERT INTO out_of_scope VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET reason=min(reason, excluded.reason)`)
-	setContent := prep(`UPDATE observations SET content=max(content, ?5) WHERE job=?1 AND url_id=?2 AND method=?3 AND status=?4`)
-	putMatch := prep(`INSERT INTO content_matches(job, url_id, rule, evidence, line, count) VALUES(?,?,?,?,?,?)
-		ON CONFLICT DO UPDATE SET line=min(line, excluded.line), count=max(count, excluded.count)`)
+	setContent := prep(`UPDATE observations SET content=max(content, ?5), size=max(size, ?6), hash=max(hash, ?7), title=max(title, ?8)
+		WHERE job=?1 AND url_id=?2 AND method=?3 AND status=?4`)
+	putMatch := prep(`INSERT INTO content_matches(job, url_id, rule, evidence, file, line, count) VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT DO UPDATE SET file=min(file, excluded.file), count=max(count, excluded.count),
+		line=CASE WHEN file=excluded.file THEN min(line, excluded.line) WHEN file<excluded.file THEN line ELSE excluded.line END`)
+	putRoute := prep(`INSERT INTO routes(job, url_id, source, method, target, host, params, file, line) VALUES(?,?,?,?,?,?,?,?,?)
+		ON CONFLICT DO UPDATE SET file=min(file, excluded.file),
+		line=CASE WHEN file=excluded.file THEN min(line, excluded.line) WHEN file<excluded.file THEN line ELSE excluded.line END,
+		params=(SELECT json_group_array(value) FROM (SELECT value FROM json_each(params) UNION SELECT value FROM json_each(excluded.params) ORDER BY 1))`)
 	if err != nil {
 		return err
 	}
-	ids := make(map[string]int64, len(b.Discoveries))
+	// Every URL and host is written once per batch, with the first and the last
+	// time that the batch saw it.
+	urls, hosts := map[string]span{}, map[string]span{}
+	for _, d := range b.Discoveries {
+		urls[d.URL.Normalized] = urls[d.URL.Normalized].add(ms(d.Seen))
+		hosts[d.URL.Host] = hosts[d.URL.Host].add(ms(d.Seen))
+	}
+	ids := make(map[string]int64, len(urls))
 	urlID := func(u urlx.URL, seen int64) (int64, error) {
 		if id, ok := ids[u.Normalized]; ok {
 			return id, nil
 		}
+		s, ok := urls[u.Normalized]
+		if !ok {
+			s = s.add(seen)
+		}
 		var id int64
-		err := putURL.QueryRowContext(ctx, programID, u.Normalized, u.Host, urlx.RegisteredDomain(u.Host), seen, seen).Scan(&id)
+		err := putURL.QueryRowContext(ctx, programID, u.Normalized, u.Host, urlx.RegisteredDomain(u.Host), s.first, s.last).Scan(&id)
 		ids[u.Normalized] = id
 		return id, err
 	}
-	assets := map[string]bool{}
+	for host, s := range hosts {
+		if _, err := putAsset.ExecContext(ctx, programID, host, urlx.RegisteredDomain(host), s.first, s.last); err != nil {
+			return err
+		}
+	}
 	for _, d := range b.Discoveries {
 		seen := ms(d.Seen)
 		id, err := urlID(d.URL, seen)
 		if err != nil {
 			return err
-		}
-		if !assets[d.URL.Host] {
-			assets[d.URL.Host] = true
-			if _, err := putAsset.ExecContext(ctx, programID, d.URL.Host, urlx.RegisteredDomain(d.URL.Host), seen, seen); err != nil {
-				return err
-			}
 		}
 		if _, err := putDisc.ExecContext(ctx, jobSeq, id, d.Tool, d.Source, d.URL.Original, d.Parent, seen, seen, d.CrossHost); err != nil {
 			return err
@@ -341,11 +386,20 @@ func ingest(ctx context.Context, tx *sql.Tx, jobSeq, programID int64, b model.Ba
 		if err != nil {
 			return err
 		}
-		if _, err := setContent.ExecContext(ctx, jobSeq, id, c.Method, c.Status, int(c.State)); err != nil {
+		if _, err := setContent.ExecContext(ctx, jobSeq, id, c.Method, c.Status, int(c.State), c.Size, c.Hash, c.Title); err != nil {
 			return err
 		}
 		for _, m := range c.Matches {
-			if _, err := putMatch.ExecContext(ctx, jobSeq, id, m.Rule, m.Evidence, m.Line, m.Count); err != nil {
+			if _, err := putMatch.ExecContext(ctx, jobSeq, id, m.Rule, m.Evidence, m.File, m.Line, m.Count); err != nil {
+				return err
+			}
+		}
+		for _, r := range c.Routes {
+			params, err := json.Marshal(append([]string{}, r.Params...))
+			if err != nil {
+				return err
+			}
+			if _, err := putRoute.ExecContext(ctx, jobSeq, id, r.Source, r.Method, r.Target, r.Host, string(params), r.File, r.Line); err != nil {
 				return err
 			}
 		}
@@ -393,13 +447,70 @@ func (s *SQLite) CandidateURLs(ctx context.Context, jobSeq int64) ([]string, err
 const maxVariantsPerEndpoint = 5
 
 // CountFollowed implements Store.
-func (s *SQLite) CountFollowed(ctx context.Context, jobSeq int64) (n int, err error) {
-	err = s.r.QueryRowContext(ctx, "SELECT count(DISTINCT j.value) FROM tasks t, json_each(t.urls) j WHERE t.job=?", jobSeq).Scan(&n)
+func (s *SQLite) CountFollowed(ctx context.Context, jobSeq int64, purpose string) (n int, err error) {
+	err = s.r.QueryRowContext(ctx, "SELECT count(DISTINCT j.value) FROM tasks t, json_each(t.urls) j WHERE t.job=? AND t.purpose=?", jobSeq, purpose).Scan(&n)
 	return n, err
 }
 
+// UnopenedURLs implements Store.
+func (s *SQLite) UnopenedURLs(ctx context.Context, jobSeq int64, source string) ([]string, error) {
+	return collect(ctx, s.r, `WITH found AS (
+			SELECT DISTINCT u.normalized, u.endpoint, u.host FROM discoveries d JOIN urls u ON u.id=d.url_id
+			WHERE d.job=?1 AND (?2='' OR d.source=?2)),
+		ranked AS (SELECT *, row_number() OVER (PARTITION BY endpoint ORDER BY normalized) AS n FROM found)
+		SELECT normalized FROM ranked r WHERE n=1
+			AND endpoint NOT IN (SELECT x.endpoint FROM observations o JOIN urls x ON x.id=o.url_id WHERE o.job=?1)
+			AND endpoint NOT IN (SELECT target FROM routes WHERE job=?1 GROUP BY target HAVING min(method NOT IN ('','GET','HEAD')))
+			AND EXISTS (SELECT 1 FROM targets t WHERE t.job=?1 AND t.host=r.host AND t.accepted)
+			AND normalized NOT IN (SELECT seed FROM tasks WHERE job=?1)
+			AND normalized NOT IN (SELECT j.value FROM tasks t, json_each(t.urls) j WHERE t.job=?1)
+		ORDER BY host, normalized`,
+		func(sc interface{ Scan(...any) error }) (u string, err error) { err = sc.Scan(&u); return u, err },
+		jobSeq, source)
+}
+
+// Routes implements Store.
+func (s *SQLite) Routes(ctx context.Context, jobSeq int64, f Filter) ([]model.Route, error) {
+	return collect(ctx, s.r, `SELECT r.method, r.target, r.host, r.params, r.source, r.file, r.line, u.normalized
+		FROM routes r JOIN urls u ON u.id=r.url_id
+		WHERE r.job=?1 AND (?2='' OR u.registered_domain=?2) AND (?3='' OR u.host=?3 OR r.host=?3)
+		ORDER BY r.host='', r.host, r.target, r.method, r.source, u.normalized`,
+		func(sc interface{ Scan(...any) error }) (r model.Route, err error) {
+			var params string
+			if err := sc.Scan(&r.Method, &r.Target, &r.Host, &params, &r.Source, &r.File, &r.Line, &r.Page); err != nil {
+				return r, err
+			}
+			return r, json.Unmarshal([]byte(params), &r.Params)
+		}, jobSeq, f.Domain, f.Host)
+}
+
+// minCommon is how many endpoints of a host must give the same answer before
+// it says nothing about any of them.
+const minCommon = 5
+
+// CommonAnswers implements Store.
+func (s *SQLite) CommonAnswers(ctx context.Context, jobSeq int64) ([]model.CommonAnswer, error) {
+	return collect(ctx, s.r, `SELECT u.host, o.hash, count(DISTINCT u.endpoint) AS n
+		FROM observations o JOIN urls u ON u.id=o.url_id
+		WHERE o.job=?1 AND o.hash<>'' AND o.status BETWEEN 200 AND 299
+		GROUP BY u.host, o.hash HAVING n>=?2 ORDER BY u.host, o.hash`,
+		func(sc interface{ Scan(...any) error }) (c model.CommonAnswer, err error) {
+			err = sc.Scan(&c.Host, &c.Hash, &c.Endpoints)
+			return c, err
+		}, jobSeq, minCommon)
+}
+
+// KnownBefore implements Store.
+func (s *SQLite) KnownBefore(ctx context.Context, programID int64, endpoint string, t time.Time) (known bool, err error) {
+	// The variants of an endpoint follow it directly: '@' comes after '?'.
+	err = s.r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM urls WHERE program_id=?1 AND normalized=?2 AND first_seen<?3)
+		OR EXISTS (SELECT 1 FROM urls WHERE program_id=?1 AND normalized>=?2||'?' AND normalized<?2||'@' AND first_seen<?3)`,
+		programID, endpoint, ms(t)).Scan(&known)
+	return known, err
+}
+
 // observedColumn selects the responses of d.url_id in d.job as JSON.
-const observedColumn = `(SELECT json_group_array(json_object('method', method, 'status', status, 'content_type', content_type, 'content', content))
+const observedColumn = `(SELECT json_group_array(json_object('method', method, 'status', status, 'content_type', content_type, 'content', content, 'size', size, 'hash', hash, 'title', title))
 	FROM (SELECT * FROM observations o WHERE o.job=d.job AND o.url_id=d.url_id ORDER BY method, status))`
 
 func readObserved(text string) ([]model.ObservedResponse, error) {
@@ -419,7 +530,7 @@ func readObserved(text string) ([]model.ObservedResponse, error) {
 // ContentMatches implements Store.
 func (s *SQLite) ContentMatches(ctx context.Context, jobSeq int64, f Filter) ([]model.PageMatches, error) {
 	return collect(ctx, s.r, `SELECT u.normalized, u.registered_domain, `+observedColumn+`,
-			json_group_array(json_object('rule', d.rule, 'evidence', d.evidence, 'line', d.line, 'count', d.count))
+			json_group_array(json_object('rule', d.rule, 'evidence', d.evidence, 'file', d.file, 'line', d.line, 'count', d.count))
 		FROM content_matches d JOIN urls u ON u.id=d.url_id
 		WHERE d.job=?1 AND (?2='' OR u.registered_domain=?2) AND (?3='' OR u.host=?3)
 		GROUP BY d.url_id
@@ -437,7 +548,7 @@ func (s *SQLite) ContentMatches(ctx context.Context, jobSeq int64, f Filter) ([]
 			}
 			err = json.Unmarshal([]byte(matches), &p.Matches)
 			slices.SortFunc(p.Matches, func(a, b model.ContentMatch) int {
-				return cmp.Or(strings.Compare(a.Rule, b.Rule), cmp.Compare(a.Line, b.Line), strings.Compare(a.Evidence, b.Evidence))
+				return cmp.Or(strings.Compare(a.Rule, b.Rule), strings.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), strings.Compare(a.Evidence, b.Evidence))
 			})
 			return p, err
 		}, jobSeq, f.Domain, f.Host)
@@ -456,7 +567,7 @@ func (s *SQLite) EachURL(ctx context.Context, jobSeq int64, f Filter, fn func(mo
 		where += " AND EXISTS (SELECT 1 FROM discoveries x WHERE x.job=d.job AND x.url_id=d.url_id AND x.tool=?)"
 		args = append(args, f.Tool)
 	}
-	rows, err := s.r.QueryContext(ctx, `SELECT u.id, u.normalized, u.registered_domain, d.tool, d.source, d.original, d.parent, d.first_seen, d.last_seen,
+	rows, err := s.r.QueryContext(ctx, `SELECT u.id, u.normalized, u.registered_domain, u.first_seen, d.tool, d.source, d.original, d.parent, d.first_seen, d.last_seen,
 		`+observedColumn+`
 		FROM discoveries d JOIN urls u ON u.id=d.url_id
 		WHERE d.job=?`+where+`
@@ -474,10 +585,10 @@ func (s *SQLite) EachURL(ctx context.Context, jobSeq int64, f Filter, fn func(mo
 		return fn(cur)
 	}
 	for rows.Next() {
-		var id, first, last int64
+		var id, known, first, last int64
 		var normalized, domain, observed string
 		var p model.Provenance
-		if err := rows.Scan(&id, &normalized, &domain, &p.Tool, &p.Source, &p.Original, &p.Parent, &first, &last, &observed); err != nil {
+		if err := rows.Scan(&id, &normalized, &domain, &known, &p.Tool, &p.Source, &p.Original, &p.Parent, &first, &last, &observed); err != nil {
 			return err
 		}
 		if id != curID {
@@ -489,7 +600,7 @@ func (s *SQLite) EachURL(ctx context.Context, jobSeq int64, f Filter, fn func(mo
 				return fmt.Errorf("stored URL %d is corrupt: %w", id, err)
 			}
 			curID = id
-			cur = model.URLRecord{URL: u, RegisteredDomain: domain, FirstSeen: msTime(first), LastSeen: msTime(last)}
+			cur = model.URLRecord{URL: u, RegisteredDomain: domain, FirstSeen: msTime(first), LastSeen: msTime(last), KnownSince: msTime(known)}
 			if cur.Observed, err = readObserved(observed); err != nil {
 				return err
 			}

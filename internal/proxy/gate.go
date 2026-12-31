@@ -64,6 +64,7 @@ type Gate struct {
 	hosts  map[string]*hostState
 	seed   maphash.Seed
 	opened map[uint64]struct{} // hashes of URLs that were answered
+	named  map[string]bool     // hosts that Hooks.Named was told about
 }
 
 type hostState struct {
@@ -77,7 +78,7 @@ func NewGate(cfg GateConfig) (*Gate, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &Gate{cfg: cfg, ca: ca, hosts: map[string]*hostState{}, seed: maphash.MakeSeed(), opened: map[uint64]struct{}{}, total: newLimiter(cfg.RateTotal),
+	g := &Gate{cfg: cfg, ca: ca, hosts: map[string]*hostState{}, seed: maphash.MakeSeed(), opened: map[uint64]struct{}{}, named: map[string]bool{}, total: newLimiter(cfg.RateTotal),
 		lookup: net.DefaultResolver.LookupNetIP}
 	g.transport = &http.Transport{
 		Proxy:       nil,
@@ -209,6 +210,9 @@ type Hooks struct {
 	Observe  func(model.Observation)
 	Redirect func(from, to urlx.URL)
 	Blocked  func(kind, rawURL, detail string)
+	// Named receives each host once that a response names in its certificate or
+	// its Content-Security-Policy, with the source of the name.
+	Named func(from urlx.URL, source, host string)
 	// Content, when not nil, receives a copy of every body that a tool reads
 	// through the proxy, once the tool has it. It causes no extra request.
 	Content func(Content)
@@ -220,12 +224,12 @@ type Hooks struct {
 
 // Content is the body of one response as the target sent it.
 type Content struct {
-	URL            urlx.URL
-	Method         string
-	Status         int
-	Type, Encoding string // of the Content-Type and Content-Encoding headers
-	Body           []byte
-	Truncated      bool // Body stops before the end
+	URL       urlx.URL
+	Method    string
+	Status    int
+	Header    http.Header
+	Body      []byte
+	Truncated bool // Body stops before the end
 }
 
 func (g *Gate) wasOpened(u urlx.URL) bool {
@@ -302,6 +306,9 @@ func (g *Gate) Do(req *http.Request, rawURL string, hooks Hooks) (*http.Response
 		return nil, err
 	}
 	g.markOpened(u)
+	if hooks.Named != nil {
+		g.reportNames(u, resp, hooks.Named)
+	}
 	if hooks.Observe != nil {
 		ct, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
 		hooks.Observe(model.Observation{URL: u, Method: req.Method, Status: resp.StatusCode, ContentType: strings.ToLower(strings.TrimSpace(ct))})
@@ -326,6 +333,10 @@ func redirectTarget(base *url.URL, location string) (urlx.URL, bool) {
 	return to, err == nil
 }
 
+// userAgent is what ORCA's own requests say. A program can set another one with
+// its headers.
+const userAgent = "Mozilla/5.0 (compatible; ORCA)"
+
 // Probe finds the scheme a host answers on, preferring https. It returns
 // ErrNoAddress when trying again cannot help.
 func (g *Gate) Probe(ctx context.Context, host string, hooks Hooks) (string, error) {
@@ -341,7 +352,7 @@ func (g *Gate) Probe(ctx context.Context, host string, hooks Hooks) (string, err
 			cancel()
 			return "", err
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; ORCA)")
+		req.Header.Set("User-Agent", userAgent)
 		resp, err := g.Do(req, raw, hooks)
 		if err == nil {
 			err = resp.Body.Close()

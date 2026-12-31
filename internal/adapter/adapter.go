@@ -82,6 +82,16 @@ var registry = map[string]Adapter{}
 
 func register(a Adapter) { registry[a.Name()] = a }
 
+// Builtin is the name of ORCA itself. It stands for addresses that ORCA reads
+// from pages, and for the few requests that it sends without a crawler.
+const Builtin = "orca"
+
+// IsActive reports whether a tool contacts the target.
+func IsActive(tool string) bool {
+	a, ok := registry[tool]
+	return tool == Builtin || ok && a.Mode() == Active
+}
+
 // Get returns a registered adapter.
 func Get(name string) (Adapter, error) {
 	if a, ok := registry[name]; ok {

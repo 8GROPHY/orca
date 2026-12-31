@@ -146,7 +146,7 @@ Only --include-secrets is not remembered.`,
 				}
 				var tools []string
 				for _, t := range tasks {
-					if !slices.Contains(tools, t.Tool) {
+					if t.Tool != adapter.Builtin && !slices.Contains(tools, t.Tool) {
 						tools = append(tools, t.Tool)
 					}
 				}
@@ -169,7 +169,6 @@ Only --include-secrets is not remembered.`,
 					}
 				}
 				e := a.engine(s, runner)
-				e.ReadContent = len(opts.Report) > 0
 				return a.runJob(ctx, s, e, j, opts, of.noExport)
 			})
 		},

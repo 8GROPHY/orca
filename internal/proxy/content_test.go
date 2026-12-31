@@ -86,9 +86,9 @@ func TestContentHook(t *testing.T) {
 			t.Errorf("the tool received %d of %d bytes", len(body), len(long))
 		}
 		got := <-seen
-		if got.URL.Normalized != base+tc.path || got.Method != "GET" || got.Status != tc.status || got.Type != "text/plain" || got.Encoding != tc.encoding ||
+		if got.URL.Normalized != base+tc.path || got.Method != "GET" || got.Status != tc.status || got.Header.Get("Content-Type") != "text/plain" || got.Header.Get("Content-Encoding") != tc.encoding ||
 			len(got.Body) != tc.size || got.Truncated != tc.truncated {
-			t.Errorf("%s: %s %d %q %q, %d bytes, truncated %v", tc.path, got.URL.Normalized, got.Status, got.Type, got.Encoding, len(got.Body), got.Truncated)
+			t.Errorf("%s: %s %d %q %q, %d bytes, truncated %v", tc.path, got.URL.Normalized, got.Status, got.Header.Get("Content-Type"), got.Header.Get("Content-Encoding"), len(got.Body), got.Truncated)
 		}
 		<-requests
 	}

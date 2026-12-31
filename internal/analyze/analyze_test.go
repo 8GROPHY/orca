@@ -292,7 +292,7 @@ func TestServiceCredentials(t *testing.T) {
 				t.Errorf("the README does not name %s", s.name)
 			}
 			for _, key := range serviceCases[s.name] {
-				_, got := Content("example.com", []byte("x = \""+key+"\";"), "", "", false)
+				got := Content("example.com", []byte("x = \""+key+"\";"))
 				if len(got) != 1 || got[0].Rule != r.ID || !strings.HasPrefix(got[0].Evidence, s.name+" ") {
 					t.Errorf("%s: %+v for %s, want %s", s.name, got, key, r.ID)
 					continue
@@ -393,9 +393,17 @@ var contentCases = []struct{ name, body, want string }{
 	{"ordinary page", "<html><body><form><input type=password name=password></form></body></html>", ""},
 }
 
+// maxText is as much as ORCA reads of a page.
+const maxText = 4 << 20
+
+func read(host string, body []byte, kind, encoding string, truncated bool) (model.ContentState, []model.ContentMatch) {
+	text, state := Text(body, kind, encoding, truncated, maxText)
+	return state, Content(host, text)
+}
+
 func TestContent(t *testing.T) {
 	for _, c := range contentCases {
-		state, matches := Content("www.example.com", []byte(c.body), "text/html", "", false)
+		state, matches := read("www.example.com", []byte(c.body), "text/html", "", false)
 		var got []string
 		for _, m := range matches {
 			got = append(got, m.Rule)
@@ -411,7 +419,7 @@ func TestContent(t *testing.T) {
 
 func TestContentEvidence(t *testing.T) {
 	key := "AKIA" + "QYLPMN5HHHFPZAM2"
-	_, got := Content("example.com", []byte("a\nb\n"+key+" "+key+"\npostgres://app:"+"x7Kq2mZ9@db.example.com/"), "", "", false)
+	got := Content("example.com", []byte("a\nb\n"+key+" "+key+"\npostgres://app:"+"x7Kq2mZ9@db.example.com/"))
 	want := []model.ContentMatch{{Rule: "cloud-credential", Evidence: "AWS AKIA…ZAM2", Line: 3, Count: 2},
 		{Rule: "connection-string", Evidence: "postgres://REDACTED@db.example.com", Line: 4, Count: 1}}
 	if !slices.Equal(got, want) {
@@ -421,7 +429,7 @@ func TestContentEvidence(t *testing.T) {
 	for i := range 50 {
 		fmt.Fprintf(&many, "ORA-%05d: ", i)
 	}
-	if _, got := Content("example.com", []byte(many.String()), "", "", false); len(got) != maxPerRule {
+	if got := Content("example.com", []byte(many.String())); len(got) != maxPerRule {
 		t.Errorf("one page reports %d matches of a rule", len(got))
 	}
 }
@@ -431,7 +439,7 @@ func TestContentEvidence(t *testing.T) {
 func TestContentTime(t *testing.T) {
 	for _, unit := range []string{".azurewebsites.net", "a.r2.dev", "eyJhbGciOiJIUzI1NiIsInR5."} {
 		start := time.Now()
-		Content("www.example.com", []byte(strings.Repeat(unit, 1<<20/len(unit))), "", "", false)
+		Content("www.example.com", []byte(strings.Repeat(unit, 1<<20/len(unit))))
 		if d := time.Since(start); d > 12*time.Second {
 			t.Errorf("%s takes %s", unit, d)
 		}
@@ -447,7 +455,7 @@ func TestContentLong(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for start := range 10 { // the parts meet somewhere else each time
-		_, got := Content("example.com", []byte(strings.Repeat(" ", start*37)+page.String()), "", "", false)
+		got := Content("example.com", []byte(strings.Repeat(" ", start*37)+page.String()))
 		if len(got) != maxDetails {
 			t.Fatalf("%d matches", len(got))
 		}
@@ -486,7 +494,7 @@ func TestContentEncodings(t *testing.T) {
 		{"dump sent as binary", "application/octet-stream", "", body, false, model.ContentRead, 1},
 		{"empty", "", "gzip", nil, false, model.ContentRead, 0},
 	} {
-		state, matches := Content("example.com", c.body, c.kind, c.encoding, c.truncated)
+		state, matches := read("example.com", c.body, c.kind, c.encoding, c.truncated)
 		if state != c.state || len(matches) != c.matches {
 			t.Errorf("%s: state %d with %d matches, want %d with %d", c.name, state, len(matches), c.state, c.matches)
 		}
@@ -615,7 +623,7 @@ func BenchmarkContent(b *testing.B) {
 	}
 	b.SetBytes(int64(len(body)))
 	for b.Loop() {
-		Content("example.com", body, "application/javascript", "", false)
+		Content("example.com", body)
 	}
 }
 
@@ -623,7 +631,7 @@ func BenchmarkContent(b *testing.B) {
 func TestInternalDetails(t *testing.T) {
 	body := `{"a":"https://billing.corp:8443/api?key=1","b":"postgres://app:x7Kq2mZ9@db.acme.corp:5432/shop","c":"http://10.20.4.17/x"} ` +
 		`"https://DEV.example.com/login" "/api/internal/users/7?x=1" (/srv/shop/reports.py)`
-	_, matches := Content("example.com", []byte(body), "", "", false)
+	matches := Content("example.com", []byte(body))
 	var got []string
 	for _, m := range matches {
 		if Find(m.Rule).Kind != "" {

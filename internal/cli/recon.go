@@ -264,7 +264,7 @@ reads the pages that the crawlers open anyway and sends no extra requests.`,
 				}
 				e := a.engine(s, runner)
 				job, checked, err := e.Create(ctx, engine.Request{Program: prog, ProfileName: profileName,
-					Profile: p.Capped(a.cfg.Programs[prog.Name]), Resolve: a.cfg.Resolve, Targets: ts, ReadContent: len(opts.Report) > 0, Output: output})
+					Profile: p.Capped(a.cfg.Programs[prog.Name]), Resolve: a.cfg.Resolve, Targets: ts, Output: output})
 				a.reportRejected(prog, checked, of.noExport, opts.Formats)
 				if errors.Is(err, engine.ErrNoTargets) {
 					return &exitError{exitScope, err}
