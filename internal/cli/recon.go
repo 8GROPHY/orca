@@ -595,24 +595,39 @@ func (a *app) report(ctx context.Context, s store.Store, job model.Job) (r runRe
 	return r, err
 }
 
-// runJob executes a job, exports what it has and maps the outcome to an exit
-// code. Results are exported even when the run was interrupted.
+// runJob executes a job and prints its report.
 func (a *app) runJob(ctx context.Context, s store.Store, e *engine.Engine, job model.Job, opts export.Options, noExport bool) error {
+	rep, err := a.execute(ctx, s, e, job, opts, noExport)
+	if rep == nil {
+		return err
+	}
+	if !a.json {
+		a.printReport(*rep)
+	} else if perr := a.printJSON(rep); perr != nil {
+		return perr
+	}
+	return err
+}
+
+// execute runs a job, exports what it has and maps the outcome to an exit
+// code. Results are exported even when the run was interrupted. The report is
+// nil if the job could not be started.
+func (a *app) execute(ctx context.Context, s store.Store, e *engine.Engine, job model.Job, opts export.Options, noExport bool) (*runReport, error) {
 	state, runErr := e.Run(ctx, job)
 	if errors.Is(runErr, store.ErrBusy) {
-		return fmt.Errorf("%w; if that process crashed, try again in 30 seconds", runErr)
+		return nil, fmt.Errorf("%w; if that process crashed, try again in 30 seconds", runErr)
 	}
 	if errors.Is(runErr, engine.ErrFinished) || errors.Is(runErr, store.ErrLease) {
-		return runErr
+		return nil, runErr
 	}
 	ctx = context.WithoutCancel(ctx)
 	job, err := s.Job(ctx, job.ID)
 	if err != nil {
-		return errors.Join(runErr, err)
+		return nil, errors.Join(runErr, err)
 	}
 	rep, err := a.report(ctx, s, job)
 	if err != nil {
-		return errors.Join(runErr, err)
+		return nil, errors.Join(runErr, err)
 	}
 	rep.State = state
 	if !noExport {
@@ -630,13 +645,6 @@ func (a *app) runJob(ctx context.Context, s store.Store, e *engine.Engine, job m
 	if runErr != nil {
 		rep.Error = runErr.Error()
 	}
-	if a.json {
-		if err := a.printJSON(rep); err != nil {
-			return err
-		}
-	} else {
-		a.printReport(rep)
-	}
 	code := 0
 	switch state {
 	case model.JobPartial:
@@ -650,9 +658,9 @@ func (a *app) runJob(ctx context.Context, s store.Store, e *engine.Engine, job m
 		code = exitFailure
 	}
 	if code == 0 {
-		return nil
+		return &rep, nil
 	}
-	return &exitError{code: code, err: runErr}
+	return &rep, &exitError{code: code, err: runErr}
 }
 
 // printLeads says where the security report is and how much there is to check.

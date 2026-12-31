@@ -99,7 +99,8 @@ type Endpoint struct {
 var endpointColumns = []string{"endpoint", "host", "registered_domain", "path", "title", "score", "reasons", "groups", "tags", "params", "url_variants",
 	"sources", "observed_methods", "code_methods", "observed_statuses", "first_seen", "last_seen"}
 
-func newEndpoint(in *intel.Endpoint, redact bool) *Endpoint {
+// NewEndpoint returns the exported form of an endpoint.
+func NewEndpoint(in *intel.Endpoint, redact bool) *Endpoint {
 	e := &Endpoint{Endpoint: in.Key, Host: in.URL.Host, RegisteredDomain: in.RegisteredDomain, Path: in.URL.Path, Title: in.Title, Score: in.Score,
 		Reasons: append([]intel.Factor{}, in.Factors...), Groups: in.Groups.IDs(), Tags: in.Tags, Params: append([]string{}, in.Params...), Variants: in.Variants,
 		Sources: in.Sources, Methods: in.Methods, CodeMethods: in.NamedMethods, Statuses: in.Statuses, FirstSeen: stamp(in.FirstSeen), LastSeen: stamp(in.LastSeen)}

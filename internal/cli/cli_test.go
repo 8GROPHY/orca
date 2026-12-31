@@ -26,12 +26,13 @@ func setup(t *testing.T) []string {
 	t.Setenv("ORCA_CONFIG", "")
 	dir := t.TempDir()
 	// A passive tool that needs no network. It fails while a file named "fail"
-	// is beside it.
+	// is beside it and finds one more URL while there is one named "more".
 	tool, script := filepath.Join(dir, "urlfinder"), `#!/bin/sh
 case "$1" in
 -version) echo "Current Version: v0.0.3";;
 -h) printf ' -list\n -jsonl\n -collect-sources\n -proxy\n -no-color\n -disable-update-check\n -max-time\n -timeout\n -field-scope\n';;
 *) [ -e "$(dirname "$0")/fail" ] && exit 1
+[ -e "$(dirname "$0")/more" ] && echo '{"url":"https://example.com/backup.sql?token=c2VjcmV0c2VjcmV0","sources":["waybackarchive"]}'
 echo '{"url":"https://example.com/a?id=1","sources":["waybackarchive"]}'; echo '{"url":"https://out.test/","sources":["x"]}';;
 esac
 `
@@ -43,6 +44,7 @@ for %%f in (list jsonl collect-sources proxy no-color disable-update-check max-t
 exit /b 0
 )
 if exist "%~dp0fail" exit /b 1
+if exist "%~dp0more" echo {"url":"https://example.com/backup.sql?token=c2VjcmV0c2VjcmV0","sources":["waybackarchive"]}
 echo {"url":"https://example.com/a?id=1","sources":["waybackarchive"]}
 echo {"url":"https://out.test/","sources":["x"]}
 `
@@ -428,6 +430,17 @@ func TestUsageErrors(t *testing.T) {
 		{exitUsage, "results routes --match ("},
 		{exitUsage, "results urls --tool nmap"},
 		{exitUsage, "results top --limit 0"},
+		{exitUsage, "results diff --list bogus"},
+		{exitUsage, "results diff --limit -1"},
+		{exitFailure, "results diff"},
+		{exitUsage, "monitor --once"},
+		{exitUsage, "monitor --program acme"},
+		{exitUsage, "monitor --program acme --once --every 24h"},
+		{exitUsage, "monitor --program acme --every 5s"},
+		{exitUsage, "monitor --program acme --once --keep 1"},
+		{exitUsage, "monitor --test-notification"},
+		{exitFailure, "monitor --program nope --once"},
+		{exitFailure, "jobs delete nope"},
 		{exitUsage, "results wordlist --kind bogus"},
 		{exitFailure, "results tree"},
 		{exitUsage, "version x"},

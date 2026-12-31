@@ -93,8 +93,16 @@ type Config struct {
 	Tools    map[string]Tool    `yaml:"tools"`
 	Resolve  map[string]string  `yaml:"resolve"`
 	Scoring  Scoring            `yaml:"scoring"`
+	Notify   Notify             `yaml:"notify"`
 	Profiles map[string]Profile `yaml:"-"`
 	Programs map[string]Program `yaml:"programs"`
+}
+
+// Notify says where orca monitor sends its messages.
+type Notify struct {
+	URL      string `yaml:"url"`       // webhook; ${VAR} is replaced from the environment
+	Format   string `yaml:"format"`    // slack, discord or json; empty: from the address
+	MinScore int    `yaml:"min_score"` // of new endpoints that are worth a message
 }
 
 // Scoring changes how endpoints are scored.
@@ -297,20 +305,29 @@ func (p Profile) Capped(pr Program) Profile {
 	return p
 }
 
+// ExpandEnv substitutes ${VAR} references. It fails when a variable is not set.
+func ExpandEnv(value string, getenv func(string) string) (string, error) {
+	var missing string
+	v := envRefRE.ReplaceAllStringFunc(value, func(m string) string {
+		got := getenv(m[2 : len(m)-1])
+		if got == "" {
+			missing = m
+		}
+		return got
+	})
+	if missing != "" {
+		return "", fmt.Errorf("environment variable %s is not set", missing)
+	}
+	return v, nil
+}
+
 // ExpandHeaders substitutes ${VAR} references and validates the result.
 func (pr Program) ExpandHeaders(getenv func(string) string) (http.Header, error) {
 	h := http.Header{}
 	for name, value := range pr.Headers {
-		var missing string
-		v := envRefRE.ReplaceAllStringFunc(value, func(m string) string {
-			got := getenv(m[2 : len(m)-1])
-			if got == "" {
-				missing = m
-			}
-			return got
-		})
-		if missing != "" {
-			return nil, fmt.Errorf("header %s: environment variable %s is not set", name, missing)
+		v, err := ExpandEnv(value, getenv)
+		if err != nil {
+			return nil, fmt.Errorf("header %s: %w", name, err)
 		}
 		if !tokenRE.MatchString(name) || strings.ContainsAny(v, "\r\n\x00") {
 			return nil, fmt.Errorf("header %q is not a valid HTTP header", name)

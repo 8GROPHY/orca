@@ -6,6 +6,8 @@ package intel
 import (
 	"cmp"
 	"context"
+	"errors"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -35,6 +37,7 @@ type Endpoint struct {
 	FirstSeen        time.Time
 	LastSeen         time.Time
 	Title            string
+	Scripts          []string                   // hashes of its successful answers, if it is a script
 	Read             [model.ContentRead + 1]int // responses by how much of them was read
 	// Reported is false for a page that a crawler opened without saying so.
 	Reported bool
@@ -75,8 +78,11 @@ func (e *Endpoint) Priority() analyze.Priority {
 	return p
 }
 
-// maxParams bounds the parameter names that are kept for an endpoint.
-const maxParams = 500
+// Bounds for what is kept of one endpoint.
+const (
+	maxParams = 500
+	maxHashes = 100
+)
 
 // Reader reads the endpoints of a run.
 type Reader struct {
@@ -172,6 +178,28 @@ func (r *Reader) load(ctx context.Context) (err error) {
 		r.since = r.Job.CreatedAt
 	}
 	return nil
+}
+
+// Endpoints is Each for the endpoints alone, as a sequence. It ends after an
+// error.
+func (r *Reader) Endpoints(ctx context.Context) iter.Seq2[*Endpoint, error] {
+	return func(yield func(*Endpoint, error) bool) {
+		stop := errors.New("stop")
+		err := r.Each(ctx, nil, func(e *Endpoint) error {
+			if !yield(e, nil) {
+				return stop
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, stop) {
+			yield(nil, err)
+		}
+	}
+}
+
+// Order compares two endpoints in the way that runs are read.
+func Order(a, b *Endpoint) int {
+	return cmp.Or(strings.Compare(a.RegisteredDomain, b.RegisteredDomain), strings.Compare(a.URL.Host, b.URL.Host), strings.Compare(a.Key, b.Key))
 }
 
 // Earlier returns the latest run of the same program before job that has
@@ -296,6 +324,9 @@ func (r *Reader) add(e *Endpoint, u model.URLRecord, found []model.ContentMatch,
 			e.Title = o.Title
 		}
 		if o.Status >= 200 && o.Status < 300 && o.Hash != "" {
+			if u.URL.IsJavaScript() && len(e.Scripts) < maxHashes {
+				e.Scripts = insert(e.Scripts, o.Hash)
+			}
 			if n := r.common[u.URL.Host+" "+o.Hash]; n > 0 {
 				e.SameAs = max(e.SameAs, n)
 			} else {

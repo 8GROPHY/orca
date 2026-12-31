@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/8GROPHY/orca/internal/model"
+	"github.com/8GROPHY/orca/internal/urlx"
 )
 
 // Errors callers can test for.
@@ -22,6 +23,11 @@ var (
 type Filter struct {
 	Domain string `json:"domain,omitempty"` // registered domain
 	Host   string `json:"host,omitempty"`
+}
+
+// Selects reports whether the filter matches a host.
+func (f Filter) Selects(host string) bool {
+	return (f.Host == "" || f.Host == host) && (f.Domain == "" || f.Domain == urlx.RegisteredDomain(host))
 }
 
 // Store is the persistence boundary. All writes are idempotent or guarded by

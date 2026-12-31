@@ -96,6 +96,26 @@ type Request struct {
 	Output      model.JobOutput
 }
 
+// Repeat returns the request for a new run like job: with the same targets,
+// settings and output, but with the scope and the ceilings of today.
+func (e *Engine) Repeat(ctx context.Context, job model.Job) (Request, error) {
+	var set settings
+	if err := json.Unmarshal(job.Settings, &set); err != nil {
+		return Request{}, fmt.Errorf("settings of run %s: %w", job.ID, err)
+	}
+	p, err := e.Store.Program(ctx, job.Program)
+	if err != nil {
+		return Request{}, err
+	}
+	targets, err := e.Store.Targets(ctx, job.Seq)
+	if err != nil {
+		return Request{}, err
+	}
+	targets = slices.DeleteFunc(targets, func(t model.Target) bool { return t.Kind == target.KindInvalid || t.Kind == target.KindDiscovered })
+	return Request{Program: p, ProfileName: job.Profile, Profile: set.Profile.Capped(e.Program(job.Program)), Resolve: set.Resolve,
+		Targets: targets, Output: job.Output}, nil
+}
+
 // LoadPolicy builds the policy of a scope revision (0 means current).
 func LoadPolicy(ctx context.Context, s store.Store, programID int64, revision int) (*scope.Policy, model.ScopeRevision, error) {
 	rev, err := s.Scope(ctx, programID, revision)

@@ -122,7 +122,7 @@ func matcher(expr string) (*regexp.Regexp, error) {
 const filterHelp = "\n\nWithout --run, it uses the latest run. All filters that you give have to match."
 
 func (a *app) resultsCmd() *cobra.Command {
-	return group("results", "Search, compare and export results", a.exportCmd(), a.urlsCmd(), a.topCmd(), a.routesCmd(), a.treeCmd(), a.wordlistCmd(), a.openAPICmd())
+	return group("results", "Search, compare and export results", a.exportCmd(), a.urlsCmd(), a.topCmd(), a.diffCmd(), a.routesCmd(), a.treeCmd(), a.wordlistCmd(), a.openAPICmd())
 }
 
 func (a *app) exportCmd() *cobra.Command {

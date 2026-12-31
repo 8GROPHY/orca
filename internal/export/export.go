@@ -335,7 +335,7 @@ func (w *writer) levels() []*level {
 // endpoint adds an endpoint after the last of its URLs.
 func (w *writer) endpoint(e *intel.Endpoint) error {
 	if e.Reported {
-		rec := newEndpoint(e, !w.o.IncludeSecrets)
+		rec := NewEndpoint(e, !w.o.IncludeSecrets)
 		for _, l := range w.levels() {
 			if err := l.addEndpoint(rec); err != nil {
 				return err

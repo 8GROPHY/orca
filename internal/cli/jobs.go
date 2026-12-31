@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"slices"
@@ -169,5 +170,47 @@ Only --include-secrets is not remembered.`,
 	}
 	of.register(resume, true)
 	of.registerNoExport(resume)
-	return group("jobs", "Inspect and control runs", list, status, cancel, resume)
+	return group("jobs", "Inspect and control runs", list, status, cancel, resume, a.deleteCmd())
+}
+
+func (a *app) deleteCmd() *cobra.Command {
+	return &cobra.Command{
+		Use: "delete RUN_ID...", Short: "Delete runs from the database", Args: cobra.MinimumNArgs(1),
+		Long: `Delete runs from the database. This cannot be undone.
+
+Exported files stay. ORCA also keeps the list of all URLs that the program ever
+had, so a later run still knows what is new.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			return a.withStore(ctx, func(s store.Store) error {
+				var jobs []model.Job
+				for _, id := range args { // all of them must exist before the first one goes
+					j, err := s.Job(ctx, id)
+					if err != nil {
+						return err
+					}
+					jobs = append(jobs, j)
+				}
+				deleted := []string{}
+				for _, j := range jobs {
+					if err := a.deleteJob(ctx, s, j); err != nil {
+						return err
+					}
+					deleted = append(deleted, j.ID)
+				}
+				if a.json {
+					return a.printJSON(map[string]any{"deleted": deleted})
+				}
+				fmt.Fprintf(a.out, "Deleted %s. Exported files are still there.\n", strings.Join(deleted, ", "))
+				return nil
+			})
+		},
+	}
+}
+
+func (a *app) deleteJob(ctx context.Context, s store.Store, j model.Job) error {
+	if err := s.DeleteJob(ctx, j.Seq); err != nil {
+		return fmt.Errorf("run %s: %w", j.ID, err)
+	}
+	return s.Audit(ctx, "", "job_deleted", "run="+j.ID+" program="+j.Program)
 }

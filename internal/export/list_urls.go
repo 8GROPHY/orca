@@ -29,7 +29,7 @@ func URLs(ctx context.Context, in *intel.Reader, o URLOptions, out io.Writer) er
 				return nil
 			}
 			if o.JSON {
-				return f.json(newEndpoint(e, !o.IncludeSecrets))
+				return f.json(NewEndpoint(e, !o.IncludeSecrets))
 			}
 			key := e.Key
 			if !o.IncludeSecrets {
@@ -53,7 +53,7 @@ func URLs(ctx context.Context, in *intel.Reader, o URLOptions, out io.Writer) er
 func Top(ctx context.Context, in *intel.Reader, limit int) ([]*Endpoint, error) {
 	top := intel.Top[*Endpoint]{Limit: limit}
 	err := in.Each(ctx, nil, func(e *intel.Endpoint) error {
-		top.Add(e.Score, e.Key, newEndpoint(e, true))
+		top.Add(e.Score, e.Key, NewEndpoint(e, true))
 		return nil
 	})
 	return top.List(), err
