@@ -105,7 +105,15 @@ ORCA discovers and organizes. It does not exploit anything, and it does not clai
 
 ### 1. ORCA
 
-Download the archive for your system from the [releases page](../../releases) and check it against `checksums.txt`. No release for your system yet? [Build from source](#build-from-source).
+With [Go](https://go.dev/dl/) 1.26 or later, one command downloads, builds and installs ORCA. You do not need to clone the repository, and you need no C compiler:
+
+```sh
+go install github.com/8GROPHY/orca/cmd/orca@latest
+```
+
+Go puts the program into `go/bin` in your home directory. Add that folder to your `PATH`, then run `orca version`. Write `8GROPHY` in capitals, because Go refuses the path otherwise. `@latest` is the newest release, or the current state of `main` as long as there is no release. Run the same command again to update.
+
+Without Go, download the archive for your system from the [releases page](../../releases) and check it against `checksums.txt`. If there is no release for your system yet, use `go install` or [build from source](#build-from-source).
 
 | System | File |
 |---|---|
@@ -896,9 +904,7 @@ go build -o orca ./cmd/orca          # on Windows: go build -o orca.exe ./cmd/or
 ./orca version
 ```
 
-With Go installed, you can also skip the clone: `go install github.com/8GROPHY/orca/cmd/orca@latest`. This needs the repository to be public.
-
-`make build` does the same and stamps the version. To build for another system:
+`make build` does the same and stamps the version. To install ORCA without a clone, use [`go install`](#1-orca). To build for another system:
 
 ```sh
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o orca.exe ./cmd/orca
