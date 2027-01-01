@@ -12,12 +12,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
+	"github.com/8GROPHY/orca/internal/banner"
 	"github.com/8GROPHY/orca/internal/config"
 	"github.com/8GROPHY/orca/internal/intel"
 	"github.com/8GROPHY/orca/internal/store"
@@ -81,6 +83,10 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	root.SetIn(in)
 	root.SetOut(out)
 	root.SetErr(errOut)
+	if wantsBanner(args, os.Getenv) {
+		v, _ := version()
+		banner.Show(errOut, v)
+	}
 	cmd, err := root.ExecuteContextC(ctx)
 	if err == nil {
 		return 0
@@ -101,6 +107,29 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	return code
 }
 
+// wantsBanner reads --no-banner itself, because the banner comes before
+// anything that the command line can cause, such as an error or the help.
+func wantsBanner(args []string, getenv func(string) string) bool {
+	if getenv("ORCA_NO_BANNER") != "" {
+		return false
+	}
+	// Shells run these on their own, when they start or at the Tab key.
+	if len(args) > 0 && (args[0] == "completion" || strings.HasPrefix(args[0], "__complete")) {
+		return false
+	}
+	for _, arg := range args {
+		name, value, given := strings.Cut(arg, "=")
+		if name == "--" {
+			break
+		}
+		if name == "--no-banner" {
+			off, err := strconv.ParseBool(value)
+			return given && err == nil && !off
+		}
+	}
+	return true
+}
+
 func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "orca",
@@ -117,6 +146,7 @@ func (a *app) root() *cobra.Command {
 	pf.StringVar(&a.dataDir, "data-dir", "", "database directory")
 	pf.StringVar(&a.logLevel, "log-level", "", "debug, info, warn or error")
 	pf.BoolVar(&a.json, "json", false, "print JSON on the terminal; to write JSON files, use --format json")
+	pf.Bool("no-banner", false, "do not show the orca at the start") // read by wantsBanner
 	root.AddCommand(a.programCmd(), a.scopeCmd(), a.reconCmd(), a.jobsCmd(), a.monitorCmd(), a.resultsCmd(), a.sourcesCmd(), a.auditCmd(), a.doctorCmd(), a.versionCmd())
 	root.Version = versionLine()
 	root.SetVersionTemplate("{{.Version}}\n")

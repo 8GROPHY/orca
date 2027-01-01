@@ -562,3 +562,31 @@ func TestSubdomainList(t *testing.T) {
 		t.Errorf("scope is %q, want %q", got, want)
 	}
 }
+
+func TestBanner(t *testing.T) {
+	none := func(string) string { return "" }
+	for args, want := range map[string]bool{
+		"":                                   true,
+		"recon --target example.test":        true,
+		"--help":                             true,
+		"results top --json":                 true,
+		"--no-banner results top":            false,
+		"results top --no-banner":            false,
+		"results top --no-banner=true":       false,
+		"results top --no-banner=false":      true,
+		"program create -- --no-banner":      true,
+		"completion bash":                    false,
+		"__complete results t":               false,
+		"__completeNoDesc results --no-bann": false,
+	} {
+		if got := wantsBanner(strings.Fields(args), none); got != want {
+			t.Errorf("orca %s: banner %t, want %t", args, got, want)
+		}
+	}
+	if wantsBanner(nil, func(name string) string { return map[string]string{"ORCA_NO_BANNER": "1"}[name] }) {
+		t.Error("ORCA_NO_BANNER=1 shows the banner")
+	}
+	if code, _, errOut := orca(t, "", "--no-banner", "version"); code != 0 || errOut != "" {
+		t.Errorf("exit code %d, %s", code, errOut)
+	}
+}

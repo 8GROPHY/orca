@@ -371,7 +371,7 @@ Main options of `orca recon`:
 | `--output-dir`, `--no-export` | Where to write results, or store them only |
 | `--include-secrets` | Turn redaction off |
 
-Every command has `--help`. Global options are `--config`, `--data-dir`, `--json` and `--log-level`. `--json` prints a command's own output as JSON; it does not choose the result files.
+Every command has `--help`. Global options are `--config`, `--data-dir`, `--json`, `--log-level` and `--no-banner`. `--json` prints a command's own output as JSON; it does not choose the result files. `--no-banner` leaves out the [orca](docs/manual/commands.md#the-banner) that ORCA shows at the start; `ORCA_NO_BANNER=1` does so for every command.
 
 **Exit codes:** 0 success, 1 failure, 2 usage error, 3 partially completed (see `orca jobs status RUN_ID`), 4 nothing in scope, 130 interrupted.
 
