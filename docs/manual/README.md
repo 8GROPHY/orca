@@ -26,7 +26,7 @@ New to ORCA? Read chapters 1 to 3 in order. The others work on their own.
 ## How ORCA works
 
 1. You create a **program** and give it a **scope**: the hosts and paths that you may test.
-2. `orca recon` starts a **run**. It sends the crawlers [Katana](https://github.com/projectdiscovery/katana) and [GoSpider](https://github.com/jaeles-project/gospider) through ORCA's own proxy, which refuses everything outside the scope. [URLFinder](https://github.com/projectdiscovery/urlfinder) asks web archives and never contacts the target. Nor does `osint`, the part of ORCA that asks up to 63 other [data sources](data-sources.md).
+2. `orca recon` starts a **run**. It sends the crawlers [Katana](https://github.com/projectdiscovery/katana) and [GoSpider](https://github.com/jaeles-project/gospider) through ORCA's own proxy, which refuses everything outside the scope. [URLFinder](https://github.com/projectdiscovery/urlfinder) asks web archives and never contacts the target. Nor does `osint`, the part of ORCA that asks up to 62 other [data sources](data-sources.md).
 3. ORCA reads the pages and scripts that the crawlers open, and finds more **endpoints** in them.
 4. Everything goes into one database, with one record per URL. ORCA writes the result files from it.
 5. You ask for what you need: the best endpoints, a filtered list, a report, or the changes since last time.

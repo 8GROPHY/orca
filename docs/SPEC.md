@@ -240,7 +240,7 @@ The shared runner does everything else: detection, stopping the tool together wi
 
 ### External sources
 
-The tool `osint` is an adapter without a program. Its tasks go to `internal/source`, which asks up to 63 services about a domain.
+The tool `osint` is an adapter without a program. Its tasks go to `internal/source`, which asks up to 62 services about a domain.
 
 - **One entry per service.** A source is a name, a category, its keys, a pace and a function that sends the requests and hands over what it finds. Everything else is common code. A service with one GET request needs only a few lines of configuration.
 - **One question per domain.** All targets below one registered domain lead to one task for their closest common parent, because most services charge per question. The task runs only while one of these targets is in scope.

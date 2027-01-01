@@ -330,7 +330,8 @@ against your quota there.`,
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&domain, "domain", "example.com", "domain to ask about")
+	// Some services refuse questions about example.com itself.
+	f.StringVar(&domain, "domain", "iana.org", "domain to ask about")
 	f.DurationVar(&timeout, "timeout", time.Minute, "time limit for each source")
 	return cmd
 }

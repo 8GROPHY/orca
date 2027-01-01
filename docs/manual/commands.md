@@ -382,7 +382,7 @@ orca sources check virustotal shodan
 
 | Option | Meaning |
 |---|---|
-| `--domain DOMAIN` | Domain to ask about. Default: `example.com` |
+| `--domain DOMAIN` | Domain to ask about. Default: `iana.org` |
 | `--timeout DURATION` | Time limit for each source. Default: `1m` |
 
 ## orca sources template

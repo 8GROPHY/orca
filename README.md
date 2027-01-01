@@ -18,7 +18,7 @@
 
 </div>
 
-ORCA is a reconnaissance and attack surface intelligence engine for authorized security testing. It runs [Katana](https://github.com/projectdiscovery/katana), [GoSpider](https://github.com/jaeles-project/gospider) and [URLFinder](https://github.com/projectdiscovery/urlfinder) as one pack, asks up to 63 [external data sources](#external-data-sources) what they know about the target, keeps the crawlers inside your authorized scope, and merges what they find into one clean, tree-shaped dataset.
+ORCA is a reconnaissance and attack surface intelligence engine for authorized security testing. It runs [Katana](https://github.com/projectdiscovery/katana), [GoSpider](https://github.com/jaeles-project/gospider) and [URLFinder](https://github.com/projectdiscovery/urlfinder) as one pack, asks up to 62 [external data sources](#external-data-sources) what they know about the target, keeps the crawlers inside your authorized scope, and merges what they find into one clean, tree-shaped dataset.
 
 > [!IMPORTANT]
 > **Only use ORCA on systems you are authorized to test.** You are responsible for following the rules of the program you work on.
@@ -86,7 +86,7 @@ Exports replace passwords and sensitive parameter values with <code>REDACTED</co
 </tr>
 </table>
 
-- **What others already know.** ORCA asks web archives, certificate logs, passive DNS, threat intelligence, search engines and internet scanners, 63 sources in all. 17 of them work without a key. See [External data sources](#external-data-sources).
+- **What others already know.** ORCA asks web archives, certificate logs, passive DNS, threat intelligence, search engines and internet scanners, 62 sources in all. 15 of them work without a key. See [External data sources](#external-data-sources).
 - **Endpoints that no page links to.** ORCA reads the scripts, source maps, forms and API descriptions that the crawlers open, and lists what they name, with method and parameters. See [Endpoints in code](#endpoints-in-code).
 - **A place to start.** Every endpoint gets a score with its reasons, and `orca results top` shows the best ones first. See [Where to look first](#where-to-look-first).
 - **What changed.** `orca results diff` compares two runs. `orca monitor` repeats a run every day and sends the changes to Slack, Discord or your own service. See [Watch a program](#watch-a-program).
@@ -468,7 +468,7 @@ Everything goes through the same scope check as the rest and into the same datab
 
 ### Set up your keys
 
-17 sources work at once. For the others, get a key from the source, many have a free plan, and put it into a file:
+15 sources work at once. For the others, get a key from the source, many have a free plan, and put it into a file:
 
 1. Copy [`.env.example`](.env.example) to `.env` in the folder where you run ORCA, or write a new one with `orca sources template > .env`. It has every variable, sorted by source, with the address where you get the key.
 2. Fill in the keys that you have and leave the rest empty.
@@ -563,13 +563,12 @@ Your own source needs no code. Any service that answers a GET request with text 
 | [MySSL](https://myssl.com) | `myssl` | Hosts | Not needed |
 | [Profundis](https://profundis.io) | `profundis` | Hosts | `PROFUNDIS_API_KEY` |
 | [PugRecon](https://pugrecon.com) | `pugrecon` | Hosts | `PUGRECON_API_KEY` |
-| [recon.cloud](https://recon.cloud) | `reconcloud` | Hosts of cloud services | Not needed |
-| [Reconeer](https://www.reconeer.com) | `reconeer` | Hosts | `RECONEER_API_KEY` (optional) |
+| [Reconeer](https://www.reconeer.com) | `reconeer` | Hosts | `RECONEER_API_KEY` |
 | [RedHunt Labs Recon API](https://devportal.redhuntlabs.com) | `redhuntlabs` | Hosts | `REDHUNTLABS_API_KEY`, `REDHUNTLABS_API_URL` |
 | [Robtex](https://www.robtex.com/dashboard/) | `robtex` | Hosts that share an address with the domain | `ROBTEX_API_KEY` |
 | [RSECloud](https://rsecloud.com) | `rsecloud` | Hosts | `RSECLOUD_API_KEY` |
 | [SecurityTrails](https://securitytrails.com/app/account/credentials) | `securitytrails` | Hosts. One request per domain; 2000 hosts on the free plan | `SECURITYTRAILS_API_KEY` |
-| [Subdomain Center](https://www.subdomain.center) | `subdomaincenter` | Hosts. Without a key, few requests per minute | `SUBDOMAINCENTER_API_KEY` (optional) |
+| [Subdomain Center](https://www.subdomain.center) | `subdomaincenter` | Hosts. Without a key, at most 500 hosts and few requests per minute | `SUBDOMAINCENTER_API_KEY` (optional) |
 | [sub.md](https://sub.md) | `submd` | Hosts | `SUBMD_API_KEY` (optional) |
 | [THC ip.thc.org](https://ip.thc.org) | `thc` | Hosts | Not needed |
 | [Trickest Inventory](https://trickest.io) | `trickest` | Hosts of bug bounty programs | `TRICKEST_API_KEY` |
@@ -598,9 +597,9 @@ Your own source needs no code. Any service that answers a GET request with text 
 
 <!-- end of sources -->
 
-Google's Custom Search JSON API and Microsoft's Bing Search API are not on the list because both have been shut down; SerpApi and Serper search Google instead. Wayback Machine and Common Crawl are left to URLFinder when it is part of the run, unless you name them.
+Google's Custom Search JSON API and Microsoft's Bing Search API are not on the list because both have been shut down; SerpApi and Serper search Google instead. Neither is recon.cloud, whose address no longer exists in the DNS. Wayback Machine and Common Crawl are left to URLFinder when it is part of the run, unless you name them.
 
-These integrations are tested against sample answers made from each service's documentation and public client code. Services change, and most need an account, so run `orca sources check` after you add a key. If a source that should work fails, please open an [issue](https://github.com/8GROPHY/orca/issues).
+All integrations are tested against sample answers made from each service's documentation and public client code. The sources without a key have also been tried for real: 13 of 15 answered on 2027-01-01, sub.md could not be reached, and the Wayback Machine gave up on `example.com`. The sources that need a key have not been tried with an account yet, so run `orca sources check` after you add one. If a source that should work fails, please open an [issue](https://github.com/8GROPHY/orca/issues).
 
 ## Result files
 
@@ -934,7 +933,7 @@ scripts/        maintenance scripts
 | Stage | What it brings | Status |
 |---|---|---|
 | **Standalone engine** | Scope proxy, three crawlers, one dataset, tree-shaped exports | **Built** |
-| **External data sources** | [63 archives, certificate logs, DNS databases, scanners and search engines](#external-data-sources) | **Built** |
+| **External data sources** | [62 archives, certificate logs, DNS databases, scanners and search engines](#external-data-sources) | **Built** |
 | **Endpoint intelligence** | [Security report](#security-report), [endpoints in code](#endpoints-in-code), [explained scores](#where-to-look-first) | **Built** |
 | **History** | [Run comparison](#compare-runs), [monitoring with alerts](#watch-a-program), scope import and history | **Built** |
 | Distributed workers | One coordinator, many machines | Designed |

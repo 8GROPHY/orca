@@ -144,7 +144,7 @@ func TestSourcesCommand(t *testing.T) {
 	if !strings.Contains(out, "1 of 2 sources are ready") || !strings.Contains(out, "needs a key  LIBRARY_KEY ") {
 		t.Errorf("list:\n%s", out)
 	}
-	if out, _ = sources(0, "check"); strings.Count(out, "\n") != 2 || !strings.Contains(out, "shelf   answered  1     2") {
+	if out, _ = sources(0, "check", "--domain", "example.com"); strings.Count(out, "\n") != 2 || !strings.Contains(out, "shelf   answered  1     2") {
 		t.Errorf("check:\n%s", out)
 	}
 	sources(exitUsage, "check", "library")
@@ -163,7 +163,7 @@ func TestSourcesCommand(t *testing.T) {
 	if n := asked.Load() - before; n != 1 {
 		t.Errorf("a wrong key was tried %d times", n)
 	}
-	out, _ = orca2(t, base, "--json", "sources", "check", "shelf")
+	out, _ = orca2(t, base, "--json", "sources", "check", "shelf", "--domain", "example.com")
 	var stats []model.SourceStats
 	if err := json.Unmarshal([]byte(out), &stats); err != nil || len(stats) != 1 || stats[0].Hosts != 2 {
 		t.Errorf("check: %s %v", out, err)

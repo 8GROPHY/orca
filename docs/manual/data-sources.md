@@ -2,7 +2,7 @@
 
 Web archives, certificate logs, passive DNS, threat intelligence, search engines and internet scanners have looked at your target before you. The tool `osint` asks them what they know: URLs, hostnames, addresses and open ports. It is a part of ORCA, so there is nothing to install, and all built-in profiles use it.
 
-The README has the [list of all sources](../../README.md#all-sources) with their names and keys. 17 of the 63 work without a key.
+The README has the [list of all sources](../../README.md#all-sources) with their names and keys. 15 of the 62 work without a key.
 
 ## Use them
 
@@ -71,7 +71,7 @@ orca sources check
 orca sources check virustotal certificates --domain example.org
 ```
 
-`check` asks the sources about a domain, by default `example.com`, and shows what came back. Do this after you add a key. It counts against your quota like any other request.
+`check` asks the sources about a domain, by default `iana.org`, which belongs to the organization behind `example.com`, and shows what came back. Do this after you add a key. It counts against your quota like any other request.
 
 | Result | Meaning |
 |---|---|

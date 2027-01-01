@@ -237,8 +237,6 @@ var fixtures = map[string]fixture{
 	"submd":           {steps: []step{{want: "GET https://api.sub.md/v1/search?apex=example.com", header: "Authorization: Bearer key-1", reply: "sm.example.com\n"}}, find: []string{"host sm.example.com"}},
 	"reconeer":        {steps: []step{{want: "GET https://www.reconeer.com/api/domain/example.com", header: "X-Api-Key: key-1", reply: `{"subdomains":[{"subdomain":"re.example.com"}]}`}}, find: []string{"host re.example.com"}},
 	"myssl":           {steps: []step{{want: "GET https://myssl.com/api/v1/discover_sub_domain?domain=example.com", reply: `{"code":0,"data":[{"domain":"my.example.com","ip":"192.0.2.1"}]}`}}, find: []string{"host my.example.com"}},
-	"reconcloud": {steps: []step{{want: "GET https://recon.cloud/api/search?domain=example.com", reply: `{"cloud_assets_list":[{"key":"k","domain":"s3.example.com","cloud_provider":"aws"}]}`}},
-		find: []string{"host s3.example.com"}},
 	"whoisxmlapi": {steps: []step{{want: "GET https://subdomains.whoisxmlapi.com/api/v1?apiKey=key-1&domainName=example.com", reply: `{"search":"example.com","result":{"count":1,"records":[{"domain":"wx.example.com","firstSeen":1,"lastSeen":2}]}}`}},
 		find: []string{"host wx.example.com"}},
 	"c99": {steps: []step{{want: "GET https://api.c99.nl/subdomainfinder?domain=example.com&key=key-1&json", reply: `{"success":true,"subdomains":[{"subdomain":"c9.example.com","ip":"192.0.2.8","cloudflare":false}]}`}},
@@ -403,6 +401,25 @@ func TestHostAlone(t *testing.T) {
 		}
 		if len(web.steps) > 0 {
 			t.Errorf("%s: not asked: %v", name, web.steps)
+		}
+	}
+}
+
+// Without a key, Subdomain Center cuts its answer off without saying so.
+func TestCappedAnswer(t *testing.T) {
+	for n, want := range map[int]string{499: StateAnswered, 500: StatePartial} {
+		names := make([]string, n)
+		for i := range names {
+			names[i] = fmt.Sprintf("h%d.example.com", i)
+		}
+		reply, err := json.Marshal(names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := runner(t, &script{t: t, steps: []step{{want: "GET https://api.subdomain.center/?domain=example.com&engine=cuttlefish", reply: string(reply)}}}, Config{})
+		stats, err := r.Ask(t.Context(), Question{Domain: "example.com", Subdomains: true, Names: []string{"subdomaincenter"}}, func(Finding) error { return nil })
+		if err != nil || stats[0].State != want || stats[0].Hosts != int64(n) || stats[0].Requests != 1 {
+			t.Errorf("%d hosts: %+v, %v", n, stats, err)
 		}
 	}
 }

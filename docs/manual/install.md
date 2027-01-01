@@ -98,7 +98,7 @@ database           ok      /home/you/.local/share/orca/orca.db
 gospider           ok      v1.1.6 at /home/you/go/bin/gospider (active)
 katana             ok      v1.9.0 at /home/you/go/bin/katana (active)
 urlfinder          ok      v0.0.3 at /home/you/go/bin/urlfinder (passive)
-external sources   ok      17 of 63 can be asked; see: orca sources list
+external sources   ok      15 of 62 can be asked; see: orca sources list
 chrome (optional)  ok      not found; only needed for --headless
 ```
 

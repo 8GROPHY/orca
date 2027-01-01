@@ -32,13 +32,12 @@ func init() {
 		Source{Name: "thc", Title: "THC ip.thc.org", Category: DNS, Site: "https://ip.thc.org", Finds: "hosts", Every: 2 * time.Second, run: thc},
 		Source{Name: "anubis", Title: "AnubisDB", Category: DNS, Site: "https://anubisdb.com", Finds: "hosts", Every: time.Second, run: anubis},
 		Source{Name: "subdomaincenter", Title: "Subdomain Center", Category: DNS, Site: "https://www.subdomain.center",
-			Keys: []Key{{Env: "SUBDOMAINCENTER_API_KEY", Optional: true}}, Finds: "hosts", Note: "without a key, few requests per minute", Every: 2 * time.Second, run: subdomainCenter},
+			Keys: []Key{{Env: "SUBDOMAINCENTER_API_KEY", Optional: true}}, Finds: "hosts", Note: "without a key, at most 500 hosts and few requests per minute", Every: 2 * time.Second, run: subdomainCenter},
 		Source{Name: "submd", Title: "sub.md", Category: DNS, Site: "https://sub.md",
 			Keys: []Key{{Env: "SUBMD_API_KEY", Optional: true}}, Finds: "hosts", Every: time.Second, run: subMD},
 		Source{Name: "reconeer", Title: "Reconeer", Category: DNS, Site: "https://www.reconeer.com",
-			Keys: []Key{{Env: "RECONEER_API_KEY", Optional: true}}, Finds: "hosts", Every: time.Second, run: reconeer},
+			Keys: []Key{{Env: "RECONEER_API_KEY"}}, Finds: "hosts", Every: time.Second, run: reconeer},
 		Source{Name: "myssl", Title: "MySSL", Category: DNS, Site: "https://myssl.com", Finds: "hosts", Every: time.Second, run: mySSL},
-		Source{Name: "reconcloud", Title: "recon.cloud", Category: DNS, Site: "https://recon.cloud", Finds: "hosts of cloud services", Every: 2 * time.Second, run: reconCloud},
 		Source{Name: "whoisxmlapi", Title: "WhoisXML API", Category: DNS, Site: "https://user.whoisxmlapi.com/products",
 			Keys: []Key{{Env: "WHOISXMLAPI_API_KEY"}}, Finds: "hosts", Every: time.Second, run: whoisXML},
 		Source{Name: "c99", Title: "C99.nl", Category: DNS, Site: "https://api.c99.nl",
@@ -222,7 +221,7 @@ func anubis(ctx context.Context, q *Query) error {
 }
 
 func subdomainCenter(ctx context.Context, q *Query) error {
-	const size = 10000
+	const size, free = 10000, 500
 	return pages(50, func(n int) (bool, error) {
 		address := "https://api.subdomain.center/?" + query("domain", q.Domain, "engine", "cuttlefish")
 		if q.key(0) != "" { // only then it has pages
@@ -230,6 +229,9 @@ func subdomainCenter(ctx context.Context, q *Query) error {
 		}
 		got := 0
 		err := items(ctx, q, request{url: address, header: map[string]string{"X-API-Key": q.key(0)}}, func(h string) { got++; q.Host(h) })
+		if err == nil && q.key(0) == "" && got >= free {
+			err = fmt.Errorf("without a key, the service gives only %d hosts", free)
+		}
 		return q.key(0) != "" && got >= size, err
 	})
 }
@@ -255,22 +257,6 @@ func mySSL(ctx context.Context, q *Query) error {
 		return err
 	}
 	for _, x := range r.Data {
-		q.Host(x.Domain)
-	}
-	return nil
-}
-
-func reconCloud(ctx context.Context, q *Query) error {
-	var r struct {
-		Assets []struct {
-			Domain   string
-			Provider string `json:"cloud_provider"`
-		} `json:"cloud_assets_list"`
-	}
-	if err := q.get(ctx, "https://recon.cloud/api/search?"+query("domain", q.Domain), nil, &r); err != nil {
-		return err
-	}
-	for _, x := range r.Assets {
 		q.Host(x.Domain)
 	}
 	return nil
