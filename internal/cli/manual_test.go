@@ -66,6 +66,9 @@ func TestManualIsComplete(t *testing.T) {
 	}
 	root := (&app{out: io.Discard, err: io.Discard}).root()
 	check(root)
+	if !strings.Contains(parts["orca--update"], "`--update`") {
+		t.Error("commands.md does not describe --update")
+	}
 	root.PersistentFlags().VisitAll(func(f *pflag.Flag) {
 		if !strings.Contains(parts["global-options"], "`--"+f.Name) {
 			t.Errorf("commands.md does not describe the global option --%s", f.Name)
@@ -108,7 +111,7 @@ func TestDocumentedCommandsAreValid(t *testing.T) {
 			// A new command each time, because options keep their values.
 			root := (&app{out: io.Discard, err: io.Discard}).root()
 			root.InitDefaultCompletionCmd()
-			cmd, rest, err := root.Find(words(args))
+			cmd, rest, err := root.Find(longUpdate(root, words(args)))
 			if err == nil {
 				err = cmd.ParseFlags(rest)
 			}

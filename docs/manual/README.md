@@ -51,6 +51,7 @@ ORCA finds and sorts. It does not attack anything, and nothing that it prints is
 | I want to… | Command | Read more |
 |---|---|---|
 | Check my installation | `orca doctor` | [Install](install.md#3-check-the-installation) |
+| Update ORCA | `orca -update` | [Install](install.md#update-orca) |
 | Scan one site | `orca recon --target example.com --tree` | [Run scans](scanning.md#choose-the-targets) |
 | Scan a list of subdomains | `orca recon --input subdomains.txt --tree` | [Run scans](scanning.md#a-list-of-subdomains) |
 | Load the scope of a program | `orca scope import --program acme scope.csv` | [Scope](scope.md#import-a-scope-file) |

@@ -137,11 +137,37 @@ source <(orca completion bash)
 
 `orca completion zsh`, `fish` and `powershell` do the same for other shells. Each has instructions under `--help`.
 
-## Update or remove ORCA
+## Update ORCA
 
-To **update**, run the `go install` command again, or replace the `orca` file if you downloaded or built it. A newer version updates the database when you first use it, and an older version cannot open it afterwards. Copy `orca.db` first if you may want to go back.
+```sh
+orca -update
+```
 
-To **remove** ORCA, delete the `orca` file and the folder `.local/share/orca` in your home directory. That folder holds the database with all programs and runs. Your result files are where you wrote them.
+```
+Downloading orca_0.3.0_linux_amd64.tar.gz (7.1 MB)
+ORCA is updated from 0.2.0 to 0.3.0.
+Program:  /usr/local/bin/orca
+Changes:  https://github.com/8GROPHY/orca/releases/tag/v0.3.0
+```
+
+It does not matter how you installed ORCA. It asks GitHub for the latest release, downloads the archive for your system, and compares it with the release's `checksums.txt`. Then it starts the new program once, and puts it in the place of the old one only if it works. If anything fails, the old program stays.
+
+Good to know:
+
+- **While there is no release**, ORCA builds the newest state of `main` instead. This needs [Go](https://go.dev/dl/) 1.26 or later and takes a few minutes the first time.
+- ORCA never goes back to an older version. If yours is newer than the latest release, for example because you built it from `main`, nothing changes. `go install github.com/8GROPHY/orca/cmd/orca@main` gets the newest state of development.
+- If the program is in a folder that belongs to the system, such as `/usr/local/bin`, write `sudo orca -update`. On Windows, open the terminal as administrator.
+- On Windows, a file `.orca.exe.old` stays beside the program until you start ORCA the next time.
+- A running `orca monitor` keeps the old version until you start it again. Do that after an update.
+- The checksum shows that the download is complete and unchanged. It is not a signature: you still trust GitHub and the ORCA project.
+- The crawlers are separate programs. Update them with the [commands above](#2-install-the-crawlers).
+- Your ORCA does not know `-update` yet? Install it once more the way you did at first.
+
+A newer version updates the database when you first use it, and an older version cannot open it afterwards. Copy `orca.db` first if you may want to go back.
+
+## Remove ORCA
+
+Delete the `orca` file and the folder `.local/share/orca` in your home directory. That folder holds the database with all programs and runs. Your result files are where you wrote them.
 
 ---
 

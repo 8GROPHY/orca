@@ -23,6 +23,7 @@ import (
 	"github.com/8GROPHY/orca/internal/config"
 	"github.com/8GROPHY/orca/internal/intel"
 	"github.com/8GROPHY/orca/internal/store"
+	"github.com/8GROPHY/orca/internal/update"
 )
 
 // Version is set at build time with -ldflags "-X github.com/8GROPHY/orca/internal/cli.Version=…".
@@ -77,9 +78,10 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	// After the first signal, restore the default so a second one ends ORCA
 	// at once. The job then becomes resumable when its lease expires.
 	context.AfterFunc(ctx, stop)
+	update.Cleanup()
 	a := &app{in: in, out: out, err: errOut}
 	root := a.root()
-	root.SetArgs(args)
+	root.SetArgs(longUpdate(root, args))
 	root.SetIn(in)
 	root.SetOut(out)
 	root.SetErr(errOut)
@@ -131,13 +133,23 @@ func wantsBanner(args []string, getenv func(string) string) bool {
 }
 
 func (a *app) root() *cobra.Command {
+	var updates bool
 	root := &cobra.Command{
 		Use:           "orca",
 		Short:         "Attack surface reconnaissance for authorized security assessments",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd == cmd.Root() {
+				return nil // an update has to work with a configuration that this version does not understand
+			}
 			return a.load(cmd)
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if updates {
+				return a.update(cmd)
+			}
+			return cmd.Help()
 		},
 	}
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return &exitError{exitUsage, err} })
@@ -147,6 +159,7 @@ func (a *app) root() *cobra.Command {
 	pf.StringVar(&a.logLevel, "log-level", "", "debug, info, warn or error")
 	pf.BoolVar(&a.json, "json", false, "print JSON on the terminal; to write JSON files, use --format json")
 	pf.Bool("no-banner", false, "do not show the orca at the start") // read by wantsBanner
+	root.Flags().BoolVar(&updates, "update", false, "update ORCA itself to the latest release")
 	root.AddCommand(a.programCmd(), a.scopeCmd(), a.reconCmd(), a.jobsCmd(), a.monitorCmd(), a.resultsCmd(), a.sourcesCmd(), a.auditCmd(), a.doctorCmd(), a.versionCmd())
 	root.Version = versionLine()
 	root.SetVersionTemplate("{{.Version}}\n")
