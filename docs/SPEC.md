@@ -83,6 +83,7 @@ Distributed mode **[P2]** splits this at the task boundary. The coordinator owns
 | `internal/engine` | Job lifecycle, worker pool, retries, host expansion |
 | `internal/store` | Storage interface and SQLite implementation |
 | `internal/analyze` | Endpoint groups, and the patterns of the security report for URLs and content |
+| `internal/source` | External data sources: one entry per service, and the common client with keys, rate limits, retries and fallback (section 7) |
 | `internal/mine` | Reads endpoints from scripts, source maps, forms, API descriptions and GraphQL operations (section 13) |
 | `internal/intel` | Puts together what a run knows about each endpoint, and scores it (section 14) |
 | `internal/diff` | Compares two runs (section 15) |
@@ -109,13 +110,14 @@ Dependencies point one way: `cli` to `engine`, `export` and `diff`, those to `in
 | Observation | job + URL + method + status | Only from real responses. Has the title and a hash of the content, and says how much of it was read |
 | Route | job + page + source + method + target | An endpoint that code or a description names, with its parameters, file and line. Not a URL when a part of it is unknown |
 | ContentMatch | job + URL + rule + evidence | Line, count and a short extract. Never the content or a complete credential |
+| Surface | job + host + address + port + source | What an external source knows about a host. Not verified; also names that are out of scope, marked as such |
 | OutOfScope | job + URL + tool | Informational; never scheduled |
 | AuditEvent | sequence | Scope changes, job transitions, blocked requests |
 | Worker **[P2]** | | Not created in Phase 1 |
 
 Endpoints are derived when they are needed by grouping on scheme, host, port and path. Their groups, leads and scores are derived too, so better URL patterns and other weights also apply to old runs. They become a stored entity when something needs to be attached to them, such as a review status.
 
-`orca jobs delete` and `orca monitor --keep` remove a run with everything that belongs to it alone. URL records stay, so ORCA still knows when the program first had a URL. Migrations run when a newer ORCA opens the database; an older one refuses a schema that it does not know. Version 0.2 uses schema version 5.
+`orca jobs delete` and `orca monitor --keep` remove a run with everything that belongs to it alone. URL records stay, so ORCA still knows when the program first had a URL. Migrations run when a newer ORCA opens the database; an older one refuses a schema that it does not know. Version 0.2 uses schema version 6.
 
 ## 5. URL normalization and deduplication
 
@@ -236,6 +238,18 @@ The shared runner does everything else: detection, stopping the tool together wi
 | GoSpider | 1.1.6 | `--json` | Prints plain `[url] - [code-N]` lines even in JSON mode; labels links as `form`; exits when the host has no registrable domain, so names such as `localhost` are refused |
 | URLFinder | 0.0.3 | `-jsonl -cs` | Exits successfully when an archive fails, and hides most failures, so the relay reports them; prints only when finished, so it gets a `-max-time` below ORCA's timeout; URL-decodes Wayback results, so originals can be lossy |
 
+### External sources
+
+The tool `osint` is an adapter without a program. Its tasks go to `internal/source`, which asks up to 62 services about a domain.
+
+- **One entry per service.** A source is a name, a category, its keys, a pace and a function that sends the requests and hands over what it finds. Everything else is common code. A service with one GET request needs only a few lines of configuration.
+- **One question per domain.** All targets below one registered domain lead to one task for their closest common parent, because most services charge per question. The task runs only while one of these targets is in scope.
+- **Passive.** ORCA only searches. Internal names, addresses and public suffixes are never sent. The requests use the operator's proxy variables and not the scope proxy.
+- **Independent.** Up to 16 sources are asked at the same time, each with its own rate limit, time limit and number of findings. An answer 429 or 503 is tried again after the time that the service asks for, at most a minute. A source that keeps failing is left out for the rest of the run. The task fails only if no source answers.
+- **Redirects** are followed only within the registered domain of the service, so that a key does not reach another one.
+- **Keys** come from the environment or a file, in this order. They are removed from error messages and are not stored with the run.
+- **Results** pass the same checks as those of a crawler. A URL in scope becomes a discovery with the source as its origin. Hosts, addresses and ports go to the table `surface`. Before such a host becomes a target, ORCA looks up its name, because these services remember many that are gone.
+
 ## 8. Job and task lifecycle
 
 ```
@@ -257,12 +271,12 @@ task: queued -> running -> completed
 - Failed tasks retry with exponential backoff up to the profile limit. Permanent errors, such as a missing tool, do not retry.
 - Before a crawl of a host, ORCA looks for a scheme that answers, HTTPS first. All tools share the outcome, so a dead host is contacted once per attempt and not once per attempt and tool. If the name does not resolve, or only to reserved addresses that the scope does not authorize, the task is `skipped` without a retry.
 - Tasks run tool by tool: every target with the first tool, then every target with the next. Tools running at the same time then work on different hosts and do not share one host's rate limit.
-- `workers` is the number of crawlers that run at the same time. A host that does not answer keeps none of them busy: while up to 16 tasks look whether their host answers, others crawl. URLFinder mostly waits for archives, so one URLFinder runs beside the crawlers. With `workers: 1`, only one program runs at a time.
+- `workers` is the number of crawlers that run at the same time. A host that does not answer keeps none of them busy: while up to 16 tasks look whether their host answers, others crawl. URLFinder and the external sources mostly wait for others, so one task of each runs beside the crawlers. With `workers: 1`, only one program runs at a time.
 - The running process renews a lease on the job. If it crashes, the lease expires, the run is shown as `paused`, and `orca jobs resume` re-queues only unfinished tasks.
 - The choices about output (folder, layout, formats, report) are stored with the job. Resuming uses them unless options replace them. `--include-secrets` is not stored: showing secrets is always an explicit choice.
 - A task keeps its statistics across attempts: requests and refusals add up, also those of an interrupted attempt.
 - Ctrl-C stops the tools, saves what they produced and pauses the job.
-- Hosts are expanded in waves. When all tasks finish, new in-scope hosts are ranked (seen by an active crawler first, then by number of tools, then by name) and the first N are scheduled. This keeps selection independent of timing.
+- Hosts are expanded in waves. When all tasks finish, new in-scope hosts are ranked (seen by an active crawler first, then by number of tools and of external sources, then by name), those without an address are dropped, and the first N are scheduled. This keeps selection independent of timing.
 - Links between hosts are opened after that. A crawl stays on one host, so an in-scope link it finds to another host may never be opened by that host's own crawl. ORCA schedules such links once no new hosts remain, sorted by host and URL, up to `follow_urls` and at most 5 parameter variants per endpoint. Static files are skipped. The proxy answers pages the run already opened with an empty response, so they are not requested again.
 - ORCA then opens some addresses itself, through the same proxy code, scope, limits and budget as the crawlers: the source maps that scripts name (when the profile reads JavaScript, up to 300 per run), and with `--probe` or `probe_urls` the endpoints that were found but not opened, the best patterns first (section 13). These tasks belong to the tool `orca`. ORCA leaves a host alone after five requests in a row without an answer.
 - If no archive answers, the URLFinder task fails and is retried, and the run ends as partially completed. If only some archives fail, the task completes with a warning.
@@ -271,7 +285,7 @@ task: queued -> running -> completed
 
 | | quick | standard | deep |
 |---|---|---|---|
-| Tools | Katana, URLFinder | all three | all three |
+| Tools | Katana, URLFinder, external sources | all four | all four |
 | Crawl depth | 2 | 3 | 5 |
 | Concurrency per tool | 5 | 10 | 10 |
 | Requests per second per host | 5 | 10 | 10 |
@@ -400,7 +414,7 @@ A score says where to look first. It is the sum of factors, between 0 and 100, a
 | The two best groups, from admin to files | 14 to 6 |
 | Takes parameters; code sends POST, PUT, PATCH or DELETE requests to it | 5; 6 |
 | Answered with a page; answered with 401 or 403 | 8; 6 |
-| Only code names it; only archives link to it, and it still answers | 8; 10 |
+| Only code names it; only archives and other outside sources know it, and it still answers | 8; 10 |
 | No earlier run of the program saw it | 10 |
 | Static file; same answer as many other endpoints of the host; 404 or 410 only | -20; -25; -40 |
 
@@ -438,6 +452,7 @@ A score says where to look first. It is the sum of factors, between 0 and 100, a
 - **Integration:** engine with scripted adapters covering retry, crash, resume, duplicates and worker counts; the proxy against local servers.
 - **End to end:** the real Katana and GoSpider against a controlled local site that contains out-of-scope traps, and the real URLFinder against a canned archive response. A second site is a single-page app that answers every address; the test probes its API, changes it and expects one alert.
 - **Order and sharing:** a run read by several goroutines gives the same results in the same order; crawlers that share pages find the same as crawlers that do not; the limits hold for both.
+- **External sources:** each of them against a sample answer made from its documentation, with the requests that it has to send; the common client against servers that fail, redirect, stall, limit and answer nonsense. They are not part of the automatic tests against the real services.
 - **Property tests and fuzzing:** imported scope is never wider than the file; the search for fixed texts before a pattern loses no match; the code reader takes any input.
 - **Fixtures:** adapter tests use output captured from the verified versions.
 

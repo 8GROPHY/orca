@@ -184,6 +184,20 @@ func (p *Policy) CheckHost(host string) Decision {
 	return Decision{Reason: ReasonNotIncluded}
 }
 
+// Below reports whether a rule includes hosts under the domain, without saying
+// which.
+func (p *Policy) Below(domain string) bool {
+	for _, r := range p.rules {
+		if r.Exclude || r.kind == kindCIDR {
+			continue
+		}
+		if strings.HasSuffix(r.host, "."+domain) || r.kind == kindWildcard && (r.host == domain || strings.HasSuffix(domain, "."+r.host)) {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckAddr decides whether a connection to addr may be opened. Public
 // addresses are allowed because the hostname was already checked; reserved
 // ones need an explicit CIDR rule.

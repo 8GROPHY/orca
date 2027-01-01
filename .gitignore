@@ -17,7 +17,12 @@ go.work.sum
 *.db-shm
 *.db-wal
 /orca.yaml
+
+# API keys. Only the template without values belongs into the repository.
 .env
+.env.*
+!.env.example
+keys.env
 
 # Editors and operating systems
 .idea/

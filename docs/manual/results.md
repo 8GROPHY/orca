@@ -77,7 +77,7 @@ These work with `urls`, `top`, `tree`, `wordlist`, `openapi` and `export`. If yo
 |---|---|
 | `new` | No earlier run of the program saw it |
 | `only-in-code` | Only scripts or API descriptions name it |
-| `archive-only` | Only web archives link to it, and it still answers |
+| `archive-only` | Only web archives and other external sources know it, and it still answers |
 | `protected` | It answered with 401 or 403, so it exists |
 | `write-method` | Code sends POST, PUT, PATCH or DELETE requests to it |
 | `same-answer` | It gives the same answer as many other addresses |
@@ -160,6 +160,8 @@ results/acme/run-20261231-211216/
 ├── summary.txt            state of the run and totals
 ├── hosts.txt              what became of every target host
 ├── out-of-scope.txt       seen, but never requested
+├── subdomains.txt         every host in scope that the run knows of
+├── assets.txt             hosts, addresses and ports from external sources
 ├── _all/                  the whole run
 │   ├── urls.txt           every URL
 │   ├── urls.tree.txt      the URLs as a tree
@@ -183,7 +185,7 @@ Without `--tree`, the files from `_all/` are directly in the folder of the run, 
 | `no_answer` | Nothing answered. `orca jobs resume RUN_ID` tries again |
 | `no_address` | The name does not exist, or it leads to a private address that the scope does not name |
 | `failed`, `unfinished` | The crawlers failed, or the run was interrupted |
-| `archives_only` | Only web archives were asked |
+| `archives_only` | Only web archives and other external sources were asked |
 | `skipped` | Out of scope, or no selected tool can work on it |
 
 ## Choose the format

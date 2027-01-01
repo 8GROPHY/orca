@@ -314,5 +314,8 @@ func TestProbeTellsMissingHostsFromSilentOnes(t *testing.T) {
 		if _, err := g.Probe(t.Context(), "in.test", Hooks{}); err == nil || errors.Is(err, ErrNoAddress) != c.gone {
 			t.Errorf("%s: %v", c.name, err)
 		}
+		if g.Resolves(t.Context(), "in.test") == c.gone {
+			t.Errorf("%s: Resolves says %v", c.name, !c.gone)
+		}
 	}
 }

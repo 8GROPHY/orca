@@ -66,6 +66,12 @@ func (a *app) jobsCmd() *cobra.Command {
 				}
 				a.printReport(rep)
 				fmt.Fprintln(a.out)
+				if len(rep.Sources) > 0 {
+					if err := a.table(sourceHeader, rep.Sources.rows); err != nil {
+						return err
+					}
+					fmt.Fprintln(a.out)
+				}
 				return a.table("TOOL\tSTATE\tATTEMPTS\tFINDINGS\tREQUESTS\tSEED\tNOTE", func(w io.Writer) {
 					for _, t := range tasks {
 						note := t.Error

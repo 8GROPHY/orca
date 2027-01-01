@@ -353,7 +353,8 @@ func (e *Endpoint) onlyInCode() bool {
 	})
 }
 
-// onlyInArchives reports whether only web archives link to the endpoint.
+// onlyInArchives reports whether only web archives and other
+// outside sources know the endpoint.
 func (e *Endpoint) onlyInArchives() bool {
 	return len(e.Sources) > 0 && !slices.ContainsFunc(e.Sources, func(tool string) bool {
 		a, err := adapter.Get(tool)

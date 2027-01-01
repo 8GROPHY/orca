@@ -311,7 +311,7 @@ func (d *document) coverage() []string {
 		out = append(out, "ORCA requested none of these pages itself, so nothing is known about their content.")
 	}
 	if n := d.answers[answerNone]; n > 0 {
-		out = append(out, fmt.Sprintf("%d of %s never requested. Links and web archives name them, and they may no longer exist.", n, count(d.Totals.Endpoints, "endpoint was", "endpoints were")))
+		out = append(out, fmt.Sprintf("%d of %s never requested. Links, web archives and other sources name them, and they may no longer exist.", n, count(d.Totals.Endpoints, "endpoint was", "endpoints were")))
 	}
 	missed := map[string]int{}
 	for _, status := range d.HostStatus {

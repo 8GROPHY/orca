@@ -50,7 +50,7 @@ Then let ORCA repeat it:
 orca monitor --program acme --every 24h
 ```
 
-ORCA repeats the latest run of the program and prints what changed. It uses the scope that applies at that time. It runs until you press Ctrl+C. The time counts from the start of the latest run, so right after a scan it waits first. The shortest interval is 10 minutes.
+ORCA repeats the latest run of the program and prints what changed. It uses the scope that applies at that time. It runs until you press Ctrl+C. The time counts from the start of the latest run, so right after a scan it waits first. The shortest interval is 10 minutes. Each round also asks the [external sources](data-sources.md) again, which counts against your quota there.
 
 To change the targets or settings later, do a new `orca recon`; from then on, ORCA repeats that one.
 

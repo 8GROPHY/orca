@@ -272,6 +272,14 @@ func IsPublicSuffix(host string) bool {
 	return icann && suffix == host
 }
 
+// IsPublic reports whether a hostname belongs to a domain that can exist on the
+// internet, unlike localhost or db.corp.internal. A public suffix itself does
+// not.
+func IsPublic(host string) bool {
+	suffix, icann := publicsuffix.PublicSuffix(host)
+	return host != suffix && (icann || strings.Contains(suffix, "."))
+}
+
 // IsIP reports whether host is an IP literal.
 func IsIP(host string) bool {
 	_, err := netip.ParseAddr(host)

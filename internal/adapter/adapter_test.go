@@ -57,6 +57,12 @@ func TestParse(t *testing.T) {
 func TestCommandsCarrySeedVerbatimAndOnlyKnownFlags(t *testing.T) {
 	for _, name := range Names() {
 		a, _ := Get(name)
+		if name == OSINT { // runs inside ORCA
+			if _, err := a.Command(Spec{Seed: "e.test"}); err == nil {
+				t.Error("osint has a command line")
+			}
+			continue
+		}
 		s := Spec{Seed: "https://e.test/a,b;$(id)?x=`1`&y=--proxy", Depth: 3, Concurrency: 5, RatePerSec: 2, Timeout: 5 * time.Minute,
 			JavaScript: true, Headless: true, ProxyURL: "http://127.0.0.1:1", WorkDir: t.TempDir()}
 		if a.Mode() == Passive {

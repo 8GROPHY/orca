@@ -61,6 +61,9 @@ type Profile struct {
 	ExpandHosts        int      `yaml:"expand_hosts" json:"expand_hosts"`
 	FollowURLs         int      `yaml:"follow_urls" json:"follow_urls"`
 	ProbeURLs          int      `yaml:"probe_urls" json:"probe_urls"`
+	// Sources are the external sources, or categories of them, that osint asks.
+	// Empty means all that can be asked.
+	Sources []string `yaml:"sources" json:"sources,omitempty"`
 }
 
 // Program holds per-program ceilings and request headers.
@@ -98,8 +101,28 @@ type Config struct {
 	Resolve  map[string]string  `yaml:"resolve"`
 	Scoring  Scoring            `yaml:"scoring"`
 	Notify   Notify             `yaml:"notify"`
+	Sources  Sources            `yaml:"sources"`
 	Profiles map[string]Profile `yaml:"-"`
 	Programs map[string]Program `yaml:"programs"`
+}
+
+// Sources says how ORCA asks external data sources. The keys do not belong
+// here, but into the environment or a file of their own.
+type Sources struct {
+	KeysFile string              `yaml:"keys_file"`
+	Disabled []string            `yaml:"disabled"` // names or categories
+	Limit    int                 `yaml:"limit"`    // findings per source and domain
+	Timeout  Duration            `yaml:"timeout"`  // per source and domain
+	Every    map[string]Duration `yaml:"every"`    // time between two requests, by source
+	Custom   []CustomSource      `yaml:"custom"`
+}
+
+// CustomSource is a source that ORCA does not know.
+type CustomSource struct {
+	Name    string            `yaml:"name"`
+	URL     string            `yaml:"url"` // with {domain}; ${VAR} is replaced by a key
+	Headers map[string]string `yaml:"headers"`
+	Every   Duration          `yaml:"every"`
 }
 
 // Notify says where orca monitor sends its messages.
@@ -125,12 +148,12 @@ type ScoreRule struct {
 
 // Default returns the built-in configuration.
 func Default() Config {
-	all := []string{"katana", "gospider", "urlfinder"}
+	all := []string{"katana", "gospider", "urlfinder", "osint"}
 	return Config{
 		DataDir: defaultDataDir(), Profile: "standard", Workers: 2, LogLevel: "warn",
 		Output: Output{Dir: "results", Layout: LayoutFlat, ByTool: true},
 		Profiles: map[string]Profile{
-			"quick": {Tools: []string{"katana", "urlfinder"}, Depth: 2, Concurrency: 5, RatePerHost: 5, RateTotal: 20,
+			"quick": {Tools: []string{"katana", "urlfinder", "osint"}, Depth: 2, Concurrency: 5, RatePerHost: 5, RateTotal: 20,
 				MaxRequestsPerHost: 500, Timeout: Duration(5 * time.Minute), Retries: 1, SharePages: true, ExpandHosts: 2, FollowURLs: 20},
 			"standard": {Tools: all, Depth: 3, Concurrency: 10, RatePerHost: 10, RateTotal: 50,
 				MaxRequestsPerHost: 5000, Timeout: Duration(20 * time.Minute), Retries: 2, JavaScript: true, SharePages: true, ExpandHosts: 10, FollowURLs: 200},
@@ -173,6 +196,7 @@ func Load(path string, getenv func(string) string) (Config, error) {
 	str("ORCA_LOG_LEVEL", &c.LogLevel)
 	str("ORCA_OUTPUT_DIR", &c.Output.Dir)
 	str("ORCA_OUTPUT_LAYOUT", &c.Output.Layout)
+	str("ORCA_KEYS_FILE", &c.Sources.KeysFile)
 	if v := getenv("ORCA_WORKERS"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
@@ -244,6 +268,9 @@ func (c *Config) Validate() error {
 	}
 	if !slices.Contains([]string{"debug", "info", "warn", "error"}, c.LogLevel) {
 		bad("log_level must be debug, info, warn or error, got %q", c.LogLevel)
+	}
+	if c.Sources.Limit < 0 || c.Sources.Timeout < 0 {
+		bad("sources: limit and timeout must not be negative")
 	}
 	for host, ip := range c.Resolve {
 		if h, err := urlx.NormalizeHost(host); err != nil || h != host {

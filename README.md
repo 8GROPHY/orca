@@ -14,11 +14,11 @@
 [![Linux, macOS and Windows](https://img.shields.io/badge/runs%20on-Linux%20%7C%20macOS%20%7C%20Windows-3f5662?labelColor=24292e)](#install)
 [![MIT License](https://img.shields.io/badge/license-MIT-c93a20?labelColor=24292e)](LICENSE)
 
-**[User manual](docs/manual/README.md)** · **[Install](#install)** · **[Quick start](#quick-start)** · **[Use cases](#use-cases)** · **[Commands](#commands)** · **[Results](#result-files)** · **[Output formats](#output-formats)** · **[Security report](#security-report)** · **[Configuration](#configuration)** · **[Roadmap](#roadmap)** · **[Design](docs/SPEC.md)**
+**[User manual](docs/manual/README.md)** · **[Install](#install)** · **[Quick start](#quick-start)** · **[Use cases](#use-cases)** · **[Commands](#commands)** · **[Data sources](#external-data-sources)** · **[Results](#result-files)** · **[Output formats](#output-formats)** · **[Security report](#security-report)** · **[Configuration](#configuration)** · **[Roadmap](#roadmap)** · **[Design](docs/SPEC.md)**
 
 </div>
 
-ORCA is a reconnaissance and attack surface intelligence engine for authorized security testing. It runs [Katana](https://github.com/projectdiscovery/katana), [GoSpider](https://github.com/jaeles-project/gospider) and [URLFinder](https://github.com/projectdiscovery/urlfinder) as one pack, keeps the crawlers inside your authorized scope, and merges what they find into one clean, tree-shaped dataset.
+ORCA is a reconnaissance and attack surface intelligence engine for authorized security testing. It runs [Katana](https://github.com/projectdiscovery/katana), [GoSpider](https://github.com/jaeles-project/gospider) and [URLFinder](https://github.com/projectdiscovery/urlfinder) as one pack, asks up to 62 [external data sources](#external-data-sources) what they know about the target, keeps the crawlers inside your authorized scope, and merges what they find into one clean, tree-shaped dataset.
 
 > [!IMPORTANT]
 > **Only use ORCA on systems you are authorized to test.** You are responsible for following the rules of the program you work on.
@@ -86,6 +86,7 @@ Exports replace passwords and sensitive parameter values with <code>REDACTED</co
 </tr>
 </table>
 
+- **What others already know.** ORCA asks web archives, certificate logs, passive DNS, threat intelligence, search engines and internet scanners, 62 sources in all. 15 of them work without a key. See [External data sources](#external-data-sources).
 - **Endpoints that no page links to.** ORCA reads the scripts, source maps, forms and API descriptions that the crawlers open, and lists what they name, with method and parameters. See [Endpoints in code](#endpoints-in-code).
 - **A place to start.** Every endpoint gets a score with its reasons, and `orca results top` shows the best ones first. See [Where to look first](#where-to-look-first).
 - **What changed.** `orca results diff` compares two runs. `orca monitor` repeats a run every day and sends the changes to Slack, Discord or your own service. See [Watch a program](#watch-a-program).
@@ -252,7 +253,7 @@ Only hosts on the list are requested. Other subdomains that turn up are written 
 | `no_answer` | Nothing answered on HTTPS or HTTP; `orca jobs resume RUN_ID` tries again |
 | `no_address` | The name does not resolve, or only to private addresses that your scope does not name |
 | `failed`, `unfinished` | The crawlers failed, or the run was interrupted |
-| `archives_only` | Only web archives were asked, as with `--tools urlfinder` |
+| `archives_only` | Only web archives and other sources were asked, as with `--tools urlfinder,osint` |
 | `skipped` | Out of scope, or no selected tool can process it |
 
 When the list grows later, ORCA skips the new names until you authorize them:
@@ -283,10 +284,11 @@ orca results top --tag only-in-code
 orca monitor --program acme --every 24h
 ```
 
-**Look only at web archives.** URLFinder asks third-party archives and never contacts the target:
+**Look without touching the target.** URLFinder and ORCA's own [data sources](#external-data-sources) ask third parties only:
 
 ```sh
-orca recon --target example.com --include-subdomains --tools urlfinder
+orca recon --target example.com --include-subdomains --tools urlfinder,osint
+orca results assets --names > subdomains.txt
 ```
 
 **Collect JavaScript files, or URLs with parameters, for manual review:**
@@ -331,8 +333,10 @@ orca recon --program acme --input targets.txt --json | jq -r .output
 | `orca results urls` | Print a run's URLs, filtered |
 | `orca results routes` | Print the endpoints that code, forms and API descriptions name |
 | `orca results wordlist`, `openapi` | Print a wordlist or an OpenAPI file for other tools |
+| `orca results assets` | Print the hosts, addresses and ports that external sources know |
 | `orca results tree` | Print a run's URL tree |
 | `orca results export` | Write a run's results again, in other formats or filtered |
+| `orca sources list`, `check`, `template` | Show the external data sources, test them and their keys, and print a key file |
 | `orca audit` | Show the audit log: scope changes, runs, and how many requests were refused and why |
 | `orca doctor` | Check the tools, storage and configuration |
 | `orca version` | Print the version; `orca --version` does the same |
@@ -347,7 +351,9 @@ Main options of `orca recon`:
 | `--include-subdomains` | When a program is created: also authorize all subdomains of the targets |
 | `--add-to-scope` | Authorize the targets in a program that already exists; its exclusions still win |
 | `--profile` | `quick`, `standard`, `deep` or your own |
-| `--tools` | Comma-separated list of `katana`, `gospider`, `urlfinder` |
+| `--tools` | Comma-separated list of `katana`, `gospider`, `urlfinder`, `osint` |
+| `--sources`, `--exclude-sources` | Which [external data sources](#external-data-sources) to ask, by name or category; default: all that can be asked |
+| `--expand-hosts` | How many discovered hosts in scope are crawled too |
 | `--depth`, `--rate`, `--timeout`, `--workers` | Crawl depth, requests per second per host, time limit per tool run, parallel tool runs |
 | `--probe` | Also send one GET request to each endpoint that was found but not opened, see [Endpoints in code](#endpoints-in-code) |
 | `--headless` | Let Katana drive an installed Chrome |
@@ -449,6 +455,152 @@ orca results openapi --host api.example.com > api.json     # to import into a pr
 
 `urls`, `top`, `wordlist`, `openapi` and `export` take the same filters: `--host`, `--domain`, `--group`, `--status`, `--tag`, `--param`, `--match`, `--tool`, `--min-score`, `--new`, `--javascript` and `--parameterized`. If you give several, all of them have to match.
 
+## External data sources
+
+Others have looked at your target before you. The tool `osint`, a part of ORCA and active in all built-in profiles, asks them for URLs, hostnames, addresses and open ports. It never contacts the target, and it only searches: it does not submit the target to any scanner.
+
+```sh
+orca recon --target example.com --include-subdomains --tree     # crawl and ask all sources
+orca recon --target example.com --tools osint                   # only ask
+```
+
+Everything goes through the same scope check as the rest and into the same database, so a URL that five sources know is one record with five sources. New hosts in scope that have an address are crawled too, up to the limit of the profile. Each source has its own rate limit. If one fails, is slow or has used up its quota, ORCA says so and goes on with the others.
+
+### Set up your keys
+
+15 sources work at once. For the others, get a key from the source, many have a free plan, and put it into a file:
+
+1. Copy [`.env.example`](.env.example) to `.env` in the folder where you run ORCA, or write a new one with `orca sources template > .env`. It has every variable, sorted by source, with the address where you get the key.
+2. Fill in the keys that you have and leave the rest empty.
+3. See what is ready, and test it:
+
+```sh
+orca sources list
+orca sources check virustotal shodan
+```
+
+For keys that work in every folder, use the file `keys.env` that `orca sources list` names, usually `~/.config/orca/keys.env`. Environment variables win over both files. To keep the keys elsewhere, set `ORCA_KEYS_FILE`; ORCA then reads only that file. **Never commit a file with keys.** Git ignores `.env` and `keys.env` in this repository, and ORCA never prints a key or stores one in its database.
+
+### Choose the sources
+
+`--sources` and `--exclude-sources` take names and categories from the lists below:
+
+```sh
+orca recon --program acme --input targets.txt --sources archives,virustotal
+orca recon --program acme --input targets.txt --exclude-sources search,hudsonrock
+orca results assets --source shodan              # what one source knows
+orca results assets --names > subdomains.txt     # all known hosts in scope
+orca results urls --tool osint                   # URLs from the sources
+orca jobs status RUN_ID                          # what each source gave, and what failed
+```
+
+Your own source needs no code. Any service that answers a GET request with text or JSON can be [added in the configuration](docs/manual/data-sources.md#add-your-own-source). To add one to ORCA itself, see [CONTRIBUTING.md](CONTRIBUTING.md#add-a-data-source).
+
+> [!NOTE]
+> The sources learn which domain you are interested in. ORCA sends them the domain and never an internal name or an IP address. Some programs forbid third-party services: then leave `osint` and `urlfinder` out with `--tools katana,gospider`.
+
+### All sources
+
+<!-- sources: written by go test ./internal/source -run TestDocuments -update -->
+
+**URL archives and web scanners** (`archives`)
+
+| Source | Name | What it knows | Key |
+|---|---|---|---|
+| [BeVigil](https://bevigil.com/osint-api) | `bevigil` | URLs and hosts inside mobile apps | `BEVIGIL_API_KEY` |
+| [Cloudflare Radar URL Scanner](https://dash.cloudflare.com/profile/api-tokens) | `cloudflare` | URLs and addresses of public scans. The latest 100 scans | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
+| [Common Crawl](https://index.commoncrawl.org) | `commoncrawl` | URLs of the last five years. One index per year | Not needed |
+| [ScanMalware](https://scanmalware.com) | `scanmalware` | URLs of public scans, hosts | Not needed |
+| [urlscan.io](https://urlscan.io/user/signup) | `urlscan` | URLs, hosts and addresses of public scans. Without a key, few requests per minute | `URLSCAN_API_KEY` (optional) |
+| [Wayback Machine](https://web.archive.org) | `wayback` | URLs since 1996 | Not needed |
+
+**Threat intelligence** (`threat-intelligence`)
+
+| Source | Name | What it knows | Key |
+|---|---|---|---|
+| [Hudson Rock Cavalier](https://www.hudsonrock.com/free-tools) | `hudsonrock` | Login URLs seen by infostealers. Some are masked and only give the host | Not needed |
+| [Intelligence X](https://intelx.io/account?tab=developer) | `intelx` | URLs and hosts in leaks and pastes | `INTELX_API_KEY` |
+| [AlienVault OTX](https://otx.alienvault.com/settings) | `otx` | URLs, hosts and addresses | `OTX_API_KEY` |
+| [ThreatBook](https://x.threatbook.com) | `threatbook` | Hosts | `THREATBOOK_API_KEY` |
+| [URLhaus (abuse.ch)](https://auth.abuse.ch) | `urlhaus` | URLs that served malware | `ABUSECH_AUTH_KEY` |
+| [VirusTotal](https://www.virustotal.com/gui/my-apikey) | `virustotal` | URLs, hosts and addresses. Free: 4 requests per minute, 500 per day | `VIRUSTOTAL_API_KEY` |
+
+**Search engines and code search** (`search`)
+
+| Source | Name | What it knows | Key |
+|---|---|---|---|
+| [Brave Search](https://api-dashboard.search.brave.com) | `brave` | Indexed URLs. Up to 10 requests per domain | `BRAVE_API_KEY` |
+| [GitHub code search](https://github.com/settings/tokens) | `github` | URLs and hosts in public code. About 10 searches per minute, at most 1000 files | `GITHUB_API_KEY` |
+| [GitLab code search](https://gitlab.com/-/user_settings/personal_access_tokens) | `gitlab` | URLs and hosts in code. Needs a Premium or Ultimate plan | `GITLAB_API_KEY` |
+| [SerpApi (Google)](https://serpapi.com/manage-api-key) | `serpapi` | Indexed URLs. Up to 5 searches per domain | `SERPAPI_API_KEY` |
+| [Serper (Google)](https://serper.dev/api-keys) | `serper` | Indexed URLs. Up to 3 searches per domain | `SERPER_API_KEY` |
+
+**Certificate transparency** (`certificates`)
+
+| Source | Name | What it knows | Key |
+|---|---|---|---|
+| [Censys](https://platform.censys.io) | `censys` | Hosts. Uses credits; up to 10 pages of 100 certificates | `CENSYS_API_TOKEN`, `CENSYS_ORGANIZATION_ID` (optional) |
+| [Cert Spotter](https://sslmate.com/account/api_credentials) | `certspotter` | Hosts. Without a key, few requests per hour | `CERTSPOTTER_API_KEY` (optional) |
+| [crt.name](https://crt.name) | `crtname` | Hosts | `CRTNAME_API_KEY` (optional) |
+| [crt.sh](https://crt.sh) | `crtsh` | Hosts. Often slow or overloaded | Not needed |
+| [MerkleMap](https://www.merklemap.com) | `merklemap` | Hosts | `MERKLEMAP_API_KEY` |
+| [Shodan CTL](https://ctl.shodan.io) | `shodanct` | Hosts | Not needed |
+
+**Passive DNS and subdomains** (`dns`)
+
+| Source | Name | What it knows | Key |
+|---|---|---|---|
+| [AnubisDB](https://anubisdb.com) | `anubis` | Hosts | Not needed |
+| [BufferOver.run TLS](https://tls.bufferover.run) | `bufferover` | Hosts | `BUFFEROVER_API_KEY` |
+| [C99.nl](https://api.c99.nl) | `c99` | Hosts and addresses. Paid | `C99_API_KEY` |
+| [ProjectDiscovery Chaos](https://cloud.projectdiscovery.io) | `chaos` | Hosts of bug bounty programs | `CHAOS_API_KEY` |
+| [DigitalYama](https://digitalyama.com) | `digitalyama` | Hosts | `DIGITALYAMA_API_KEY` |
+| [Farsight DNSDB](https://www.domaintools.com/products/farsight-dnsdb/) | `dnsdb` | Hosts and addresses | `DNSDB_API_KEY` |
+| [DNSDumpster](https://dnsdumpster.com/my-account/) | `dnsdumpster` | Hosts and addresses. 50 hosts on the free plan | `DNSDUMPSTER_API_KEY` |
+| [DNSRepo (dnsarchive.net)](https://dnsarchive.net) | `dnsrepo` | Hosts | `DNSREPO_API_TOKEN`, `DNSREPO_API_KEY` |
+| [Domains Project](https://domainsproject.org) | `domainsproject` | Hosts | `DOMAINSPROJECT_USERNAME`, `DOMAINSPROJECT_PASSWORD` |
+| [HackerTarget](https://hackertarget.com/ip-tools/) | `hackertarget` | Hosts and addresses. Without a key, 50 requests per day | `HACKERTARGET_API_KEY` (optional) |
+| [MySSL](https://myssl.com) | `myssl` | Hosts | Not needed |
+| [Profundis](https://profundis.io) | `profundis` | Hosts | `PROFUNDIS_API_KEY` |
+| [PugRecon](https://pugrecon.com) | `pugrecon` | Hosts | `PUGRECON_API_KEY` |
+| [Reconeer](https://www.reconeer.com) | `reconeer` | Hosts | `RECONEER_API_KEY` |
+| [RedHunt Labs Recon API](https://devportal.redhuntlabs.com) | `redhuntlabs` | Hosts | `REDHUNTLABS_API_KEY`, `REDHUNTLABS_API_URL` |
+| [Robtex](https://www.robtex.com/dashboard/) | `robtex` | Hosts that share an address with the domain | `ROBTEX_API_KEY` |
+| [RSECloud](https://rsecloud.com) | `rsecloud` | Hosts | `RSECLOUD_API_KEY` |
+| [SecurityTrails](https://securitytrails.com/app/account/credentials) | `securitytrails` | Hosts. One request per domain; 2000 hosts on the free plan | `SECURITYTRAILS_API_KEY` |
+| [Subdomain Center](https://www.subdomain.center) | `subdomaincenter` | Hosts. Without a key, at most 500 hosts and few requests per minute | `SUBDOMAINCENTER_API_KEY` (optional) |
+| [sub.md](https://sub.md) | `submd` | Hosts | `SUBMD_API_KEY` (optional) |
+| [THC ip.thc.org](https://ip.thc.org) | `thc` | Hosts | Not needed |
+| [Trickest Inventory](https://trickest.io) | `trickest` | Hosts of bug bounty programs | `TRICKEST_API_KEY` |
+| [WhoisXML API](https://user.whoisxmlapi.com/products) | `whoisxmlapi` | Hosts | `WHOISXMLAPI_API_KEY` |
+| [Windvane](https://windvane.lichoin.com) | `windvane` | Hosts | `WINDVANE_API_KEY` |
+
+**Internet scanners and asset discovery** (`scanners`)
+
+| Source | Name | What it knows | Key |
+|---|---|---|---|
+| [BuiltWith](https://api.builtwith.com) | `builtwith` | Hosts. Paid | `BUILTWITH_API_KEY` |
+| [Criminal IP](https://www.criminalip.io/mypage/information) | `criminalip` | Hosts, addresses and ports. Up to 100 results | `CRIMINALIP_API_KEY` |
+| [DayDayMap](https://www.daydaymap.com) | `daydaymap` | Hosts, addresses and ports. Up to 1000 results | `DAYDAYMAP_API_KEY` |
+| [Driftnet](https://driftnet.io) | `driftnet` | Hosts | `DRIFTNET_API_KEY` |
+| [FOFA](https://en.fofa.info/userInfo) | `fofa` | Hosts, addresses, ports and services. Up to 5000 results | `FOFA_API_KEY`, `FOFA_EMAIL` (optional) |
+| [FullHunt](https://fullhunt.io/user/settings/) | `fullhunt` | Hosts, addresses and ports | `FULLHUNT_API_KEY` |
+| [Hunter.how](https://hunter.how/search-api) | `hunterhow` | Hosts, addresses and ports of the last year. Up to 1000 results | `HUNTERHOW_API_KEY` |
+| [LeakIX](https://leakix.net/settings/api) | `leakix` | Hosts, addresses, ports and services | `LEAKIX_API_KEY` |
+| [Netlas](https://app.netlas.io/profile/) | `netlas` | URLs, hosts, addresses and ports. Up to 20 requests per domain; the free plan has 50 per day | `NETLAS_API_KEY` |
+| [Odin (Cyble)](https://search.odin.io) | `odin` | Hosts | `ODIN_API_KEY` |
+| [ONYPHE](https://search.onyphe.io) | `onyphe` | Hosts and addresses | `ONYPHE_API_KEY` |
+| [Hunter (Qianxin)](https://hunter.qianxin.com) | `qianxin` | URLs, hosts, addresses and ports of the last year. Up to 500 results | `QIANXIN_API_KEY` |
+| [360 Quake](https://quake.360.net/quake/#/personal) | `quake` | Hosts. Up to 5000 results | `QUAKE_API_KEY` |
+| [Shodan](https://account.shodan.io) | `shodan` | Hosts, addresses, ports and services. Needs a membership; uses up to 15 query credits per domain | `SHODAN_API_KEY` |
+| [ZoomEye](https://www.zoomeye.ai/profile) | `zoomeye` | Hosts, addresses and ports. Up to 1000 results | `ZOOMEYE_API_KEY` |
+
+<!-- end of sources -->
+
+Google's Custom Search JSON API and Microsoft's Bing Search API are not on the list because both have been shut down; SerpApi and Serper search Google instead. Neither is recon.cloud, whose address no longer exists in the DNS. Wayback Machine and Common Crawl are left to URLFinder when it is part of the run, unless you name them.
+
+All integrations are tested against sample answers made from each service's documentation and public client code. The 15 sources without a key have also been tried for real, on 2027-01-01: 14 answered, and sub.md could not be reached. Some of these free services fail now and then, and a later run gets more. The sources that need a key have not been tried with an account yet, so run `orca sources check` after you add one. If a source that should work fails, please open an [issue](https://github.com/8GROPHY/orca/issues).
+
 ## Result files
 
 With `--tree` and the default `.txt` format:
@@ -458,6 +610,8 @@ results/<program>/<run>/
 ├── summary.txt            run state, totals and skipped targets
 ├── hosts.txt              outcome and number of URLs for every target host
 ├── out-of-scope.txt       seen but never requested
+├── subdomains.txt         every hostname in scope that the run knows of
+├── assets.txt             hosts, addresses and ports from external sources
 ├── _all/                  the whole run
 │   ├── urls.txt
 │   ├── urls.tree.txt      the URLs as a tree
@@ -699,6 +853,7 @@ Configuration is optional. Copy [configs/orca.example.yaml](configs/orca.example
 | `ORCA_DATA_DIR` | Database directory; the default is `.local/share/orca` in your home directory |
 | `ORCA_PROFILE`, `ORCA_WORKERS`, `ORCA_LOG_LEVEL` | Default profile, parallel tool runs, log level |
 | `ORCA_OUTPUT_DIR`, `ORCA_OUTPUT_LAYOUT` | Results directory and layout |
+| `ORCA_KEYS_FILE` | File with the [keys of data sources](#set-up-your-keys) |
 
 | Profile | Depth | Requests/s per host | Request budget per host | Time limit per tool run | Endpoints opened as with `--probe` |
 |---|---|---|---|---|---|
@@ -764,11 +919,12 @@ make e2e        # the real crawlers against a local site; needs ports 80 and 443
 
 ```
 cmd/orca/       program entry point
+.env.example    names of all API keys, without values
 configs/        example configuration
 docs/manual/    user manual
 docs/SPEC.md    architecture and design
 docs/assets/    README artwork and the scripts that draw it
-internal/       scope engine, proxy, tool adapters, job engine, storage, code reader, scoring, comparison, reports, exports, CLI
+internal/       scope engine, proxy, tool adapters, external sources, job engine, storage, code reader, scoring, comparison, reports, exports, CLI
 scripts/        maintenance scripts
 ```
 
@@ -777,6 +933,7 @@ scripts/        maintenance scripts
 | Stage | What it brings | Status |
 |---|---|---|
 | **Standalone engine** | Scope proxy, three crawlers, one dataset, tree-shaped exports | **Built** |
+| **External data sources** | [62 archives, certificate logs, DNS databases, scanners and search engines](#external-data-sources) | **Built** |
 | **Endpoint intelligence** | [Security report](#security-report), [endpoints in code](#endpoints-in-code), [explained scores](#where-to-look-first) | **Built** |
 | **History** | [Run comparison](#compare-runs), [monitoring with alerts](#watch-a-program), scope import and history | **Built** |
 | Distributed workers | One coordinator, many machines | Designed |
@@ -792,6 +949,7 @@ The full design is in [docs/SPEC.md](docs/SPEC.md).
 - The security report matches patterns. It misses leaks that no pattern describes, and some matches are harmless.
 - The crawlers are not sandboxed by the operating system. ORCA gives them its proxy as their only route, but a tool that ignored its settings could connect directly.
 - URLFinder's own archive queries are not limited by path rules, rate limits or headers. Its results are scope-checked.
+- Most [external data sources](#external-data-sources) have been tested only against sample answers, because they need an account. What they report about hosts and ports is not verified by ORCA.
 - With `--headless`, pages that load their content by POST, such as many GraphQL apps, stay incomplete unless you [allow such requests](docs/manual/scanning.md#requests-that-change-something). A link that changes something when it is opened is not recognized: exclude it.
 - On Windows, result files get the permissions of the folder they are in.
 - The full test with all three crawlers has only been run on Linux. The other tests also run on Windows and macOS.

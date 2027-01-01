@@ -24,6 +24,7 @@ archives:
       - THIRD_PARTY_LICENSES.txt
       - README.md
       - CHANGELOG.md
+      - .env.example
       - configs/orca.example.yaml
 
 checksum:

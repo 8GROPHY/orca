@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/8GROPHY/orca/internal/model"
 )
 
 const (
@@ -28,6 +30,8 @@ type Result struct {
 	MaxRSSKBytes              int64
 	// Warnings are partial failures the tool reported, without duplicates.
 	Warnings []string
+	// Sources is what the external sources did, for the tool osint.
+	Sources []model.SourceStats
 }
 
 const maxWarnings = 10

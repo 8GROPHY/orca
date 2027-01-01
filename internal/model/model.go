@@ -149,6 +149,20 @@ type TaskStats struct {
 	CPUMillis    int64          `json:"cpu_ms"`
 	MaxRSSKBytes int64          `json:"max_rss_kb"`
 	Warnings     []string       `json:"warnings,omitempty"`
+	Sources      []SourceStats  `json:"sources,omitempty"` // that the task asked
+}
+
+// SourceStats describes what one external source gave to one question.
+type SourceStats struct {
+	Name string `json:"name"`
+	// State is answered, nothing, partial, failed or left_out.
+	State      string `json:"state"`
+	URLs       int64  `json:"urls"`
+	Hosts      int64  `json:"hosts"`
+	OnlyHere   int64  `json:"only_here"` // findings that no other source had
+	Requests   int64  `json:"requests"`
+	DurationMS int64  `json:"duration_ms"`
+	Error      string `json:"error,omitempty"`
 }
 
 // SourceWrite is the source of an address that ORCA learned from a request it
@@ -194,6 +208,20 @@ type Route struct {
 
 	// URL is a complete address that could be opened, if there is one.
 	URL string `json:"-"`
+}
+
+// Asset is a host that an external source knows, with an address and a port
+// when the source has seen a service. Nothing was sent to it.
+type Asset struct {
+	Host    string `json:"host"`
+	Address string `json:"address,omitempty"`
+	Port    int    `json:"port,omitempty"`
+	Detail  string `json:"detail,omitempty"` // such as the name of the software
+	InScope bool   `json:"in_scope"`
+	Reason  string `json:"reason,omitempty"` // why it is not in scope
+	// Source is set while storing, Sources when reading.
+	Source  string   `json:"-"`
+	Sources []string `json:"sources,omitempty"`
 }
 
 // Rejected is an out-of-scope URL kept for information only.
@@ -251,12 +279,13 @@ type Batch struct {
 	Discoveries  []Discovery
 	Observations []Observation
 	Rejected     []Rejected
+	Assets       []Asset
 	Contents     []Content // each belongs to an earlier or the same batch's observation
 }
 
 // Len returns the number of items in the batch.
 func (b *Batch) Len() int {
-	n := len(b.Discoveries) + len(b.Observations) + len(b.Rejected) + len(b.Contents)
+	n := len(b.Discoveries) + len(b.Observations) + len(b.Rejected) + len(b.Assets) + len(b.Contents)
 	for _, c := range b.Contents {
 		n += len(c.Matches) + len(c.Routes)
 	}
@@ -306,14 +335,19 @@ type URLRecord struct {
 
 // JobStats summarizes a run from the canonical dataset.
 type JobStats struct {
-	Discoveries  int64            `json:"discovery_events"`
-	UniqueURLs   int64            `json:"unique_urls"`
-	Endpoints    int64            `json:"unique_endpoints"`
-	Hosts        int64            `json:"hosts"`
-	URLsByTool   map[string]int64 `json:"urls_by_tool"`
-	MultiTool    int64            `json:"urls_found_by_multiple_tools"`
-	OutOfScope   int64            `json:"out_of_scope_urls"`
-	Routes       int64            `json:"routes"` // named by scripts, forms and API descriptions
+	Discoveries int64            `json:"discovery_events"`
+	UniqueURLs  int64            `json:"unique_urls"`
+	Endpoints   int64            `json:"unique_endpoints"`
+	Hosts       int64            `json:"hosts"`
+	URLsByTool  map[string]int64 `json:"urls_by_tool"`
+	MultiTool   int64            `json:"urls_found_by_multiple_tools"`
+	OutOfScope  int64            `json:"out_of_scope_urls"`
+	Routes      int64            `json:"routes"` // named by scripts, forms and API descriptions
+	// Names counts hostnames in scope, also those without a URL, and NamesOut
+	// the others that external sources know.
+	Names        int64            `json:"known_hosts"`
+	NamesOut     int64            `json:"known_hosts_out_of_scope"`
+	Services     int64            `json:"known_services"` // in scope, with a port
 	Requests     int64            `json:"requests"`
 	Shared       int64            `json:"shared_pages"` // answers to a crawler without a request
 	Blocked      map[string]int   `json:"blocked_requests"`

@@ -328,6 +328,7 @@ func ingest(ctx context.Context, tx *sql.Tx, jobSeq, programID int64, b model.Ba
 	putObs := prep(`INSERT INTO observations(job, url_id, method, status, content_type) VALUES(?,?,?,?,?)
 		ON CONFLICT DO UPDATE SET content_type=max(content_type, excluded.content_type)`)
 	putRej := prep(`INSERT INTO out_of_scope VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET reason=min(reason, excluded.reason)`)
+	putSurface := prep(`INSERT INTO surface VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET detail=max(detail, excluded.detail)`)
 	setContent := prep(`UPDATE observations SET content=max(content, ?5), size=max(size, ?6), hash=max(hash, ?7), title=max(title, ?8)
 		WHERE job=?1 AND url_id=?2 AND method=?3 AND status=?4`)
 	putMatch := prep(`INSERT INTO content_matches(job, url_id, rule, evidence, file, line, count) VALUES(?,?,?,?,?,?,?)
@@ -409,6 +410,11 @@ func ingest(ctx context.Context, tx *sql.Tx, jobSeq, programID int64, b model.Ba
 			}
 		}
 	}
+	for _, a := range b.Assets {
+		if _, err := putSurface.ExecContext(ctx, jobSeq, a.Host, a.Address, a.Port, a.Source, a.Detail, a.InScope, a.Reason); err != nil {
+			return err
+		}
+	}
 	for _, r := range b.Rejected {
 		if _, err := putRej.ExecContext(ctx, jobSeq, r.URL, r.Tool, r.Reason); err != nil {
 			return err
@@ -423,10 +429,13 @@ func (s *SQLite) CandidateHosts(ctx context.Context, jobSeq int64, activeTools [
 	if err != nil {
 		return nil, err
 	}
-	return collect(ctx, s.r, `SELECT u.host FROM discoveries d JOIN urls u ON u.id=d.url_id
-		WHERE d.job=?1 AND NOT EXISTS (SELECT 1 FROM targets t WHERE t.job=?1 AND t.host=u.host)
-		GROUP BY u.host
-		ORDER BY max(d.tool IN (SELECT value FROM json_each(?2))) DESC, count(DISTINCT d.tool) DESC, u.host`,
+	return collect(ctx, s.r, `WITH known AS (
+			SELECT u.host, d.tool, d.source FROM discoveries d JOIN urls u ON u.id=d.url_id WHERE d.job=?1
+			UNION SELECT host, 'osint', source FROM surface WHERE job=?1 AND in_scope)
+		SELECT host FROM known k WHERE NOT EXISTS (SELECT 1 FROM targets t WHERE t.job=?1 AND t.host=k.host)
+		GROUP BY host
+		ORDER BY max(tool IN (SELECT value FROM json_each(?2))) DESC, count(DISTINCT tool) DESC,
+			count(DISTINCT CASE WHEN tool='osint' THEN source END) DESC, host`,
 		func(sc interface{ Scan(...any) error }) (h string, err error) { err = sc.Scan(&h); return h, err },
 		jobSeq, string(tools))
 }
@@ -488,6 +497,46 @@ func (s *SQLite) Routes(ctx context.Context, jobSeq int64, f Filter) ([]model.Ro
 			}
 			return r, json.Unmarshal([]byte(params), &r.Params)
 		}, jobSeq, f.Domain, f.Host)
+}
+
+// EachAsset implements Store.
+func (s *SQLite) EachAsset(ctx context.Context, jobSeq int64, f Filter, fn func(model.Asset) error) error {
+	rows, err := s.r.QueryContext(ctx, `SELECT host, address, port, detail, source, in_scope, reason FROM surface
+		WHERE job=?1 AND (?2='' OR host=?2) ORDER BY host, address, port, source`, jobSeq, f.Host)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var cur *model.Asset
+	var details []string
+	flush := func() error {
+		if cur == nil || !f.Selects(cur.Host) {
+			return nil
+		}
+		slices.Sort(details)
+		cur.Detail = strings.Join(slices.Compact(details), "; ")
+		return fn(*cur)
+	}
+	for rows.Next() {
+		var a model.Asset
+		if err := rows.Scan(&a.Host, &a.Address, &a.Port, &a.Detail, &a.Source, &a.InScope, &a.Reason); err != nil {
+			return err
+		}
+		if cur == nil || cur.Host != a.Host || cur.Address != a.Address || cur.Port != a.Port {
+			if err := flush(); err != nil {
+				return err
+			}
+			cur, details = &a, nil
+		}
+		cur.Sources = append(cur.Sources, a.Source)
+		if a.Detail != "" {
+			details = append(details, a.Detail)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return flush()
 }
 
 // minCommon is how many endpoints of a host must give the same answer before

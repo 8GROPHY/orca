@@ -11,7 +11,7 @@ import (
 // Names used by the layout itself, and device names that Windows reserves.
 var reservedNames = func() map[string]bool {
 	names := map[string]bool{"_all": true, "by-tool": true, "con": true, "prn": true, "aux": true, "nul": true}
-	for _, name := range []string{"manifest", "summary", "hosts", "out-of-scope"} {
+	for _, name := range []string{"manifest", "summary", "hosts", "out-of-scope", "assets", "subdomains"} {
 		for _, f := range Formats {
 			names[name+"."+f] = true
 		}
