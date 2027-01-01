@@ -15,6 +15,9 @@ The first one checks the installation. The second one shows what each tool did a
 | Message or problem | What to do |
 |---|---|
 | `orca: command not found`, or Windows does not know `orca` | The folder with the program is not on your `PATH`. [Add it](install.md#add-a-folder-to-path) and open a new terminal |
+| `no permission to replace …` after `orca -update` | The program is in a folder of the system. Use `sudo orca -update`, or a terminal that you open as administrator on Windows |
+| `this ORCA was built from commit …, which main does not contain` | You built it from code that is not on GitHub, and an update would drop those changes. Update your copy of the code with Git and build it again |
+| `GitHub has answered too many requests from your address` | GitHub allows 60 questions per hour and address. Try again later |
 | `katana was not found; install it…` | Install the crawler, add `go/bin` to your `PATH`, name its location in the [configuration](configuration.md#tools), or leave it out with `--tools` |
 | `katana at … lacks options that ORCA needs` | Install the version from [chapter 1](install.md#2-install-the-crawlers) |
 | Katana does not compile | It needs a C compiler and Go 1.27.4 or later. Or take a ready-made binary from the [Katana project](https://github.com/projectdiscovery/katana/releases) |

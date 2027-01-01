@@ -88,6 +88,7 @@ Distributed mode **[P2]** splits this at the task boundary. The coordinator owns
 | `internal/mine` | Reads endpoints from scripts, source maps, forms, API descriptions and GraphQL operations (section 13) |
 | `internal/intel` | Puts together what a run knows about each endpoint, and scores it (section 14) |
 | `internal/diff` | Compares two runs (section 15) |
+| `internal/update` | Replaces ORCA with the newest release |
 | `internal/notify` | Webhook messages for Slack, Discord or a service of your own |
 | `internal/scopefile` | Translates scope files of HackerOne and Burp Suite into rules |
 | `internal/report` | The security report: totals, leads, and the HTML, Markdown, JSON and CSV writers |
@@ -322,11 +323,14 @@ Precedence, lowest to highest: built-in defaults, config file, `ORCA_*` environm
 | `orca jobs delete` | Remove runs from the database **[P4]** |
 | `orca audit` | Show the audit log **[P1]** |
 | `orca doctor`, `version` | Check tools and environment **[P1]** |
+| `orca --update` | Replace ORCA with the latest release |
 | `orca coordinator start`, `worker start`, `workers list` | **[P2]** |
 
 Every command accepts `--json`, which prints its own output as JSON. Result files are chosen with `--format` (section 12), and the security report with `--report` and `--report-format` (section 13). Exit codes: 0 success, 1 failure, 2 usage or configuration error, 3 partially completed, 4 target refused by scope, 130 interrupted.
 
 A banner is drawn at every start on standard error, and only if that is a terminal, so it cannot get into results, logs or pipes. Shell completion never draws it. `--no-banner` and `ORCA_NO_BANNER` turn it off.
+
+`--update` also works as `-update`, like in the crawlers. It installs the latest published release, or builds the newest commit of `main` with Go while there is none, so drafts are never installed. Only numbered versions are compared as numbers. For all other builds, GitHub says whether the target contains their commit, because Go numbers builds of `main` as `0.0.0` and a comparison of numbers would replace them with older code, which cannot open their database. The new program is written beside the old one, checked against `checksums.txt`, started once, and then renamed over the old one. Windows does not overwrite a running program, so the old one is renamed first and deleted at the next start.
 
 ## 12. Output layout
 

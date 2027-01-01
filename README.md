@@ -111,7 +111,7 @@ With [Go](https://go.dev/dl/) 1.26 or later, one command downloads, builds and i
 go install github.com/8GROPHY/orca/cmd/orca@latest
 ```
 
-Go puts the program into `go/bin` in your home directory. Add that folder to your `PATH`, then run `orca version`. Write `8GROPHY` in capitals, because Go refuses the path otherwise. `@latest` is the newest release, or the current state of `main` as long as there is no release. Run the same command again to update.
+Go puts the program into `go/bin` in your home directory. Add that folder to your `PATH`, then run `orca version`. Write `8GROPHY` in capitals, because Go refuses the path otherwise. `@latest` is the newest release, or the current state of `main` as long as there is no release.
 
 Without Go, download the archive for your system from the [releases page](../../releases) and check it against `checksums.txt`. If there is no release for your system yet, use `go install` or [build from source](#build-from-source).
 
@@ -164,6 +164,14 @@ cd .\orca_*_windows_amd64
 Add that folder to your `PATH` to run `orca` from anywhere. The binary is not signed, so SmartScreen may warn about it.
 
 </details>
+
+### Update
+
+```sh
+orca -update
+```
+
+ORCA downloads the latest release for your system, compares it with `checksums.txt`, starts it once as a test and then takes its place. If anything goes wrong, the installed program stays. As long as there is no release, ORCA builds the newest state of `main`, which needs Go. [More about updates](docs/manual/install.md#update-orca).
 
 ### 2. The crawlers
 
@@ -348,6 +356,7 @@ orca recon --program acme --input targets.txt --json | jq -r .output
 | `orca audit` | Show the audit log: scope changes, runs, and how many requests were refused and why |
 | `orca doctor` | Check the tools, storage and configuration |
 | `orca version` | Print the version; `orca --version` does the same |
+| `orca -update` | Update ORCA itself |
 | `orca completion` | Generate shell completion |
 
 Main options of `orca recon`:
@@ -912,7 +921,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o orca.exe ./cmd/orca
 
 To build every release archive into `dist/`, install [GoReleaser](https://goreleaser.com/install/) and run `make snapshot`.
 
-Main libraries: [cobra](https://github.com/spf13/cobra) for the command line, [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) for storage, [yaml](https://github.com/yaml/go-yaml) for configuration, and `golang.org/x/net`, `x/sys`, `x/text` and `x/time`.
+Main libraries: [cobra](https://github.com/spf13/cobra) for the command line, [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) for storage, [yaml](https://github.com/yaml/go-yaml) for configuration, and `golang.org/x/mod`, `x/net`, `x/sys`, `x/text` and `x/time`.
 
 ### Tests
 

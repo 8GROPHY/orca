@@ -14,6 +14,7 @@ Every command also explains itself with `--help`, for example `orca recon --help
 | [`orca audit`](#orca-audit) | Show what ORCA did and refused |
 | [`orca doctor`](#orca-doctor) | Check the installation |
 | [`orca version`](#orca-version) | Print the version |
+| [`orca -update`](#orca--update) | Update ORCA itself |
 | [`orca completion`](#orca-completion) | Complete commands with the Tab key |
 
 Words in capitals, such as `RUN_ID`, stand for your own values. An option that is called repeatable can be given several times.
@@ -450,6 +451,16 @@ orca doctor
 ```sh
 orca version
 ```
+
+## orca -update
+
+Updates ORCA itself to the latest release. [Chapter 1](install.md#update-orca) explains what happens. `--update` is the same.
+
+```sh
+orca -update
+```
+
+With `--json`, it prints the version before (`from`), the latest one (`latest`), and whether ORCA was `updated`. The exit code is 0 if ORCA is up to date afterwards, and 1 if the update failed.
 
 ## orca completion
 
