@@ -1,0 +1,22 @@
+    pppppp                         rr
+                                 rrbbr                  ppppppppppppppp
+            pppppppppppppp     rrbbbbrr
+                              r bbbbbbr          ppppppppppppppp
+   lllllllll                rr bbbbbbbbrr                           pppppp
+                        rrrrbbbbbbbbbbbbbrrrrr
+                 rrrrrrrbbbbbbbbbbbbSSSSSSSSSrrrrrrrrr
+            rrrrrbbbbbbbbbbbbbbbbbbbbbbSSSSSSSSbbbbbbbbbrrrrrrrr
+         rrrbbbbbbbbbbbwwwwwWWWWwbbbbbbbbbbbbbccccccbbbbbbbbbbb rrrrrrrrrrrr
+      rrrbbbbbbbbbbwwWWWWWWWWwwbbbbbbbbbbbbbccccccbccccwwWWwbbbbbrrrrrrrrrrr
+    rrbbbbbbbbbbbwWWWWWWWWWWwbbTTTTbbbbbbbbbbccccccwwWWWwrrrrrrrrnfn
+   r bbccbbbbbbbwWWWWWWWwwbTTTTTTTTTTbbbbbbbbbwwwWWWWwsssss        nfn
+  rbbbbccbbccbbbWWWwwRRRbbbbbbbTTTTbbbbbbbwwwWWWWwssss               nfn
+ rbbbbbbbcbbbcbbwwRREeeeEbbbbbbbbbbbbbwwwWWWWwssss                     n
+rbbbbbbbbbbbbbbREeeeeEEbbbffnnnnnnnwwwWWWwssss                         n
+rbbbbbbbbbbbbbbbRbbbbbbbbnnfffffffffwWsssss oOOOOOo OOOOOOo oOOOOOO         oO
+ rbbbbbbbbbbbbbRRbwwwbwwWfffffffffffffn     OOo oOO OO  oOO OOo           oOOo
+  rtttttttttttttwWWWwwwwWffffffffffffffn    OO   OO OOOOOOo OO          oOOOOo
+   rmtmtmtmtmtmttWWWWsss  nnffffffffffffn   OOo oOO OO  OOo OOo       oOOeeOOo
+    rmmmmmttttWWWWsss      nnffffffffffffn  oOOOOOo OO  oOO oOOOOOOoOOOOo  OOO
+     rmmttttWWWssss         nnnffffffffffn
+      wwWWWssss                nnnnfffffn   vvvvvvvvvvvvvvvvvvvvvvvvv

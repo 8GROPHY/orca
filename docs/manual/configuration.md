@@ -49,6 +49,7 @@ If a setting comes from several places, the later one in this list wins: built-i
 | `ORCA_OUTPUT_DIR` | `output.dir` |
 | `ORCA_OUTPUT_LAYOUT` | `output.layout` |
 | `ORCA_KEYS_FILE` | `sources.keys_file` |
+| `ORCA_NO_BANNER` | `--no-banner`, if it has any value |
 
 The keys of external sources have [variables of their own](data-sources.md#add-your-keys).
 

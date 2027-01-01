@@ -28,9 +28,20 @@ These work with every command:
 | `--data-dir FOLDER` | Folder of the database. Default: `.local/share/orca` in your home directory |
 | `--json` | Print the output of the command as JSON. For JSON result files, use `--format json` |
 | `--log-level LEVEL` | `debug`, `info`, `warn` or `error` |
+| `--no-banner` | Do not show [the orca](#the-banner) at the start |
 | `-h`, `--help` | Explain the command |
 
 `orca --version` prints the version.
+
+### The banner
+
+ORCA greets you with its orca at every start:
+
+<img src="../assets/banner.png" width="640" alt="The banner: an orca in ASCII art with a red eye and open jaws, the word ORCA, the words Hunt deep, stay in scope, and the version.">
+
+It never gets into your results. ORCA draws it on standard error, and only if that is a terminal: a file, a pipe, a schedule or another program gets no banner. In a window with fewer than 78 columns you see only the lettering.
+
+To turn it off, add `--no-banner` to a command, or set the environment variable `ORCA_NO_BANNER=1` for all of them. With `NO_COLOR=1` it is drawn without colors.
 
 ## Shared options
 

@@ -74,6 +74,7 @@ Distributed mode **[P2]** splits this at the task boundary. The coordinator owns
 | Package | Responsibility |
 |---|---|
 | `internal/cli` | Commands, flags, exit codes, output formatting |
+| `internal/banner` | The picture at the start, and what the terminal can show of it |
 | `internal/config` | Defaults, YAML, environment, flags; validation; profiles |
 | `internal/scope` | Rule parsing, policy decisions, reserved-address guard |
 | `internal/target` | Input parsing: lists (UTF-8 or UTF-16), stdin, previous exports |
@@ -324,6 +325,8 @@ Precedence, lowest to highest: built-in defaults, config file, `ORCA_*` environm
 | `orca coordinator start`, `worker start`, `workers list` | **[P2]** |
 
 Every command accepts `--json`, which prints its own output as JSON. Result files are chosen with `--format` (section 12), and the security report with `--report` and `--report-format` (section 13). Exit codes: 0 success, 1 failure, 2 usage or configuration error, 3 partially completed, 4 target refused by scope, 130 interrupted.
+
+A banner is drawn at every start on standard error, and only if that is a terminal, so it cannot get into results, logs or pipes. Shell completion never draws it. `--no-banner` and `ORCA_NO_BANNER` turn it off.
 
 ## 12. Output layout
 
