@@ -4,9 +4,32 @@ You need two things: ORCA itself, and the crawlers that it runs. ORCA works on L
 
 ## 1. Get ORCA
 
+Choose one of three ways: [install it with Go](#install-it-with-go), [download it](#download-it) or [build it from source](#build-it-from-source).
+
+### Install it with Go
+
+Install [Go](https://go.dev/dl/) 1.26 or later, then run this on Linux, macOS or Windows:
+
+```sh
+go install github.com/8GROPHY/orca/cmd/orca@latest
+```
+
+Go downloads ORCA from GitHub, builds it and puts the program into `go/bin` in your home directory. You do not need to clone the repository, and you need no C compiler. [Add that folder to your `PATH`](#add-a-folder-to-path), then check that it works:
+
+```sh
+orca version
+```
+
+Good to know:
+
+- Write `8GROPHY` in capitals. GitHub accepts small letters, but Go stops with `module declares its path as: github.com/8GROPHY/orca`.
+- Keep `/cmd/orca` at the end. Without it, Go reports that the module `does not contain package github.com/8GROPHY/orca`.
+- `@latest` installs the newest release. As long as there is no release, it installs the current state of `main`, and `orca version` shows a date and a commit instead of a version number.
+- For one particular version, write its tag or commit instead of `latest`. `@main` is the newest state of development.
+
 ### Download it
 
-Open the [releases page](https://github.com/8GROPHY/orca/releases) and take the archive for your system. If there is no release yet, [build ORCA from source](#build-it-from-source). That takes a few minutes.
+Open the [releases page](https://github.com/8GROPHY/orca/releases) and take the archive for your system. If there is no release yet, use one of the other two ways.
 
 **Linux.** For ARM, write `arm64` instead of `amd64`:
 
@@ -116,7 +139,7 @@ source <(orca completion bash)
 
 ## Update or remove ORCA
 
-To **update**, replace the `orca` file. A newer version updates the database when you first use it, and an older version cannot open it afterwards. Copy `orca.db` first if you may want to go back.
+To **update**, run the `go install` command again, or replace the `orca` file if you downloaded or built it. A newer version updates the database when you first use it, and an older version cannot open it afterwards. Copy `orca.db` first if you may want to go back.
 
 To **remove** ORCA, delete the `orca` file and the folder `.local/share/orca` in your home directory. That folder holds the database with all programs and runs. Your result files are where you wrote them.
 
