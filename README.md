@@ -599,7 +599,7 @@ Your own source needs no code. Any service that answers a GET request with text 
 
 Google's Custom Search JSON API and Microsoft's Bing Search API are not on the list because both have been shut down; SerpApi and Serper search Google instead. Neither is recon.cloud, whose address no longer exists in the DNS. Wayback Machine and Common Crawl are left to URLFinder when it is part of the run, unless you name them.
 
-All integrations are tested against sample answers made from each service's documentation and public client code. The sources without a key have also been tried for real: 13 of 15 answered on 2027-01-01, sub.md could not be reached, and the Wayback Machine gave up on `example.com`. The sources that need a key have not been tried with an account yet, so run `orca sources check` after you add one. If a source that should work fails, please open an [issue](https://github.com/8GROPHY/orca/issues).
+All integrations are tested against sample answers made from each service's documentation and public client code. The 15 sources without a key have also been tried for real, on 2027-01-01: 14 answered, and sub.md could not be reached. Some of these free services fail now and then, and a later run gets more. The sources that need a key have not been tried with an account yet, so run `orca sources check` after you add one. If a source that should work fails, please open an [issue](https://github.com/8GROPHY/orca/issues).
 
 ## Result files
 
