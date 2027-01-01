@@ -14,6 +14,8 @@ New:
 - **`orca results diff`** compares two runs: new and changed hosts and endpoints, scripts with other content, and addresses that are new in code.
 - **`orca monitor`** repeats a program's run, once or on a schedule, and sends the changes to Slack, Discord or your own service.
 - **`orca scope import`** reads scope files of HackerOne and Burp Suite. `orca scope history` shows how a scope changed. Exclusions may end in `*`, as in `https://example.com/app*`.
+- **63 external data sources.** The new tool `osint` asks web archives, certificate logs, passive DNS, threat intelligence, search engines and internet scanners for URLs, hosts, addresses and ports. 17 of them need no key; `.env.example` and `orca sources template` have the names of all keys. It is active in all built-in profiles and never contacts the target, but it tells these services which domain you look at: leave it out with `--tools katana,gospider`. `--sources` and `--exclude-sources` choose the sources, `orca sources list` and `check` show and test them, and `orca results assets` prints what they know. Sources of your own go into the configuration.
+- `--expand-hosts` sets how many discovered hosts are crawled too. Hosts without an address no longer count.
 - **`orca results urls`**, `wordlist` and `openapi` prepare results for other tools. All commands for results have new filters, such as `--status`, `--group`, `--tag`, `--param` and `--min-score`, and use the latest run by default.
 - `orca jobs delete` removes runs from the database.
 - `endpoints` and `routes` are written as CSV too.
@@ -31,7 +33,7 @@ Better:
 - A stack trace is one lead per page and no longer one per line.
 - The report starts with the endpoints to look at first, and lists the endpoints named in code.
 
-Before you update: the database moves to schema version 5 when you first use this version. ORCA 0.1 cannot open it afterwards, so keep a copy if you want to go back. Existing scripts keep working; the `.txt` results have two more files, `priority.txt` and `routes.txt`.
+Before you update: the database moves to schema version 6 when you first use this version. ORCA 0.1 cannot open it afterwards, so keep a copy if you want to go back. Existing scripts keep working; the `.txt` results have more files: `priority.txt`, `routes.txt` and, when external sources were asked, `assets.txt` and `subdomains.txt`.
 
 Not included yet: distributed workers and an OS-level sandbox. The [roadmap](https://github.com/8GROPHY/orca#roadmap) has the details.
 

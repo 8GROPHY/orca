@@ -132,7 +132,7 @@ orca scope add --program intranet --include app.corp.example --include 10.20.0.0
 orca recon --program intranet --target https://app.corp.example/ --tools katana,gospider
 ```
 
-Leave URLFinder out, as in this example. Otherwise it asks public archives about your internal name.
+Leave URLFinder out, as in this example. Otherwise it asks public archives about your internal name. The [external sources](data-sources.md) are left out too; ORCA would not ask them about a name that cannot exist on the internet, but `app.corp.example.com` looks like a public one.
 
 ## How ORCA enforces the scope
 
@@ -148,7 +148,7 @@ Katana and GoSpider reach the network only through a proxy that ORCA starts for 
 | `websocket` | The crawler tried to open a WebSocket, which ORCA does not support |
 | `malformed` | The address is not a valid web address |
 
-Two limits you should know: the operating system does not lock the crawlers in, so a crawler that ignored its settings could connect directly. And URLFinder does not use this proxy, because it never contacts the target. It tells the archives which host you are interested in. ORCA checks its results against the scope.
+Two limits you should know: the operating system does not lock the crawlers in, so a crawler that ignored its settings could connect directly. And URLFinder does not use this proxy, because it never contacts the target. It tells the archives which host you are interested in, and so does `osint` with the [external sources](data-sources.md#what-the-sources-learn). ORCA checks the results of both against the scope.
 
 ---
 

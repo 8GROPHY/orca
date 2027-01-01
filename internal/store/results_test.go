@@ -153,7 +153,8 @@ func TestDeleteJob(t *testing.T) {
 	u := parse(t, "https://example.com/a")
 	b := model.Batch{Discoveries: []model.Discovery{disc(t, u.Normalized, "katana", "", 5)}, Observations: []model.Observation{{URL: u, Method: "GET", Status: 200}},
 		Contents: []model.Content{{URL: u, Method: "GET", Status: 200, Matches: []model.ContentMatch{{Rule: "r", Evidence: "e"}}, Routes: []model.Route{{Target: "/x", Source: "s"}}}},
-		Rejected: []model.Rejected{{URL: "https://out.test/", Tool: "katana", Reason: "r"}}}
+		Rejected: []model.Rejected{{URL: "https://out.test/", Tool: "katana", Reason: "r"}},
+		Assets:   []model.Asset{{Host: "www.example.com", Source: "crtsh", InScope: true}}}
 	ingestAll(t, s, j, b)
 	ingestAll(t, s, kept, b)
 	if err := s.AcquireJob(t.Context(), j.Seq, "me", time.Minute); err != nil {
@@ -171,7 +172,7 @@ func TestDeleteJob(t *testing.T) {
 	if _, err := s.Job(t.Context(), j.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("job: %v", err)
 	}
-	for _, table := range []string{"discoveries", "observations", "content_matches", "routes", "out_of_scope", "tasks"} {
+	for _, table := range []string{"discoveries", "observations", "content_matches", "routes", "out_of_scope", "surface", "tasks"} {
 		var n int
 		if err := s.r.QueryRow("SELECT count(*) FROM "+table+" WHERE job=?", j.Seq).Scan(&n); err != nil || n != 0 {
 			t.Errorf("%s: %d rows left, %v", table, n, err)

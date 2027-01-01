@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	mrand "math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -35,6 +36,8 @@ type execution struct {
 
 	probeMu sync.Mutex
 	probes  map[string]*probe
+
+	nameless map[string]bool // hosts without an address; only loop uses it
 }
 
 type probe struct {
@@ -98,7 +101,7 @@ func (e *Engine) Run(ctx context.Context, job model.Job) (model.JobState, error)
 	hb.Go(func() { e.heartbeat(runCtx, stop, job.Seq, owner, ttl) })
 
 	x := &execution{Engine: e, job: job, profile: profile, gate: gate, policies: policies, tools: tools, probes: map[string]*probe{},
-		pages: newPages()}
+		pages: newPages(), nameless: map[string]bool{}}
 	loopErr := x.loop(runCtx)
 	cause := context.Cause(runCtx)
 	stop(nil)
@@ -208,23 +211,25 @@ const (
 	taskDone
 )
 
-// lanes separates the tools that contact targets from those that ask archives.
-// The latter mostly wait for a third party, so one of them runs beside the
-// crawlers, unless the researcher wants one program at a time.
+// lanes separates the tools that contact targets from those that ask archives
+// and other sources. Each of the latter mostly waits for third parties, so it
+// runs beside the crawlers, one task at a time, unless the researcher wants one
+// program at a time.
 func (x *execution) lanes() []*lane {
-	crawl, ask := &lane{tools: []string{adapter.Builtin}, slots: make(chan struct{}, x.Workers)}, &lane{slots: make(chan struct{}, 1)}
+	crawl := &lane{tools: []string{adapter.Builtin}, slots: make(chan struct{}, x.Workers)}
+	out := []*lane{crawl}
 	for _, a := range x.tools {
 		if a.Mode() == adapter.Active {
 			crawl.tools = append(crawl.tools, a.Name())
 		} else {
-			ask.tools = append(ask.tools, a.Name())
+			out = append(out, &lane{tools: []string{a.Name()}, slots: make(chan struct{}, 1)})
 		}
 	}
-	if x.Workers == 1 || len(ask.tools) == 0 {
+	if x.Workers == 1 || len(out) == 1 {
 		crawl.tools = nil
-		return []*lane{crawl}
+		return out[:1]
 	}
-	return []*lane{crawl, ask}
+	return out
 }
 
 // loop schedules tasks onto a bounded number of goroutines, wave by wave.
@@ -391,19 +396,16 @@ func (x *execution) expandHosts(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	hosts = slices.DeleteFunc(hosts, func(h string) bool {
+		return x.nameless[h] || !x.checkHost(h).Allowed || len(activeTasks(x.tools, h, "https://"+h+"/")) == 0
+	})
+	if hosts, err = x.existing(ctx, hosts, x.profile.ExpandHosts-used); err != nil {
+		return false, err
+	}
 	var targets []model.Target
 	var tasks []model.Task
 	for _, h := range hosts {
-		if used+len(targets) >= x.profile.ExpandHosts {
-			break
-		}
-		if d := x.checkHost(h); !d.Allowed {
-			continue
-		}
 		ts := activeTasks(x.tools, h, "https://"+h+"/")
-		if len(ts) == 0 {
-			continue
-		}
 		targets = append(targets, model.Target{Original: h, Kind: target.KindDiscovered, Value: h, Host: h, Accepted: true, Reason: "discovered in scope"})
 		tasks = append(tasks, ts...)
 	}

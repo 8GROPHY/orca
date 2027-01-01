@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/8GROPHY/orca/internal/adapter"
 	"github.com/8GROPHY/orca/internal/analyze"
 	"github.com/8GROPHY/orca/internal/config"
 	"github.com/8GROPHY/orca/internal/intel"
@@ -273,6 +274,9 @@ func (w *writer) run(ctx context.Context, s store.Store, job model.Job) error {
 	if err := w.routes(ctx, s, job, allDir); err != nil {
 		return err
 	}
+	if err := w.assets(ctx, s, job); err != nil {
+		return err
+	}
 	return w.writeTrees(job.Program+"/"+job.ID, allDir)
 }
 
@@ -393,6 +397,77 @@ func (w *writer) routes(ctx context.Context, s store.Store, job model.Job, dir s
 		}))
 	}
 	return errors.Join(append(errs, l.close())...)
+}
+
+var assetColumns = []string{"host", "address", "port", "detail", "sources", "in_scope", "reason"}
+
+// assets writes what external sources know, and the names of all hosts in
+// scope. A filter for URLs says nothing about them, and a run that asked no
+// source has none.
+func (w *writer) assets(ctx context.Context, s store.Store, job model.Job) error {
+	tasks, err := s.Tasks(ctx, job.Seq)
+	if err != nil {
+		return err
+	}
+	if w.o.Filter.ByURL() || !slices.ContainsFunc(tasks, func(t model.Task) bool { return t.Tool == adapter.OSINT }) {
+		return nil
+	}
+	l, err := newList(w.root, "assets", w.o.Formats, assetColumns)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	if l.txt != nil {
+		_, err := l.txt.w.WriteString("# host\taddress\tport\tsources\tdetail\n")
+		errs = append(errs, err)
+	}
+	errs = append(errs, s.EachAsset(ctx, job.Seq, w.o.Filter.Filter, func(a model.Asset) error {
+		port := ""
+		if a.Port > 0 {
+			port = strconv.Itoa(a.Port)
+		}
+		detail := a.Detail
+		if !a.InScope {
+			detail = strings.TrimSpace(detail + " (out of scope)")
+		}
+		text := strings.TrimRight(strings.Join([]string{a.Host, a.Address, port, strings.Join(a.Sources, " "), detail}, "\t"), "\t")
+		return l.add(a, "", text, func() []string {
+			return []string{a.Host, a.Address, port, a.Detail, strings.Join(a.Sources, " "), strconv.FormatBool(a.InScope), a.Reason}
+		})
+	}), l.close())
+	if err := errors.Join(errs...); err != nil || !slices.Contains(w.o.Formats, "txt") {
+		return err
+	}
+	names, err := Names(ctx, s, job, w.o.Filter.Filter)
+	if err != nil {
+		return err
+	}
+	f, err := create(filepath.Join(w.root, "subdomains.txt"))
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		fmt.Fprintln(f.w, n)
+	}
+	return f.close() // reports an earlier write error too
+}
+
+// Names returns every hostname in scope that a run knows of, sorted.
+func Names(ctx context.Context, s store.Store, job model.Job, filter store.Filter) ([]string, error) {
+	urls, err := s.URLsByHost(ctx, job.Seq)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for h := range urls {
+		names[h] = filter.Selects(h)
+	}
+	err = s.EachAsset(ctx, job.Seq, filter, func(a model.Asset) error {
+		names[a.Host] = names[a.Host] || a.InScope
+		return nil
+	})
+	maps.DeleteFunc(names, func(_ string, keep bool) bool { return !keep })
+	return slices.Sorted(maps.Keys(names)), err
 }
 
 func (w *writer) openDomain(name string) (err error) {
@@ -566,6 +641,9 @@ func (w *writer) summaryText(m manifest, st model.JobStats) error {
 	fmt.Fprintf(f.w, "Unique URLs   %d (%d endpoints on %d hosts)\n", st.UniqueURLs, st.Endpoints, st.Hosts)
 	for _, tool := range slices.Sorted(maps.Keys(st.URLsByTool)) {
 		fmt.Fprintf(f.w, "  %-11s %d\n", tool, st.URLsByTool[tool])
+	}
+	if st.Names > st.Hosts || st.NamesOut > 0 {
+		fmt.Fprintf(f.w, "Known hosts   %d in scope, %d out of scope; %d services with a port\n", st.Names, st.NamesOut, st.Services)
 	}
 	if w.total != st.UniqueURLs {
 		fmt.Fprintf(f.w, "Written here  %d URLs, because of a filter\n", w.total)

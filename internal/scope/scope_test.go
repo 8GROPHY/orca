@@ -127,3 +127,15 @@ func TestParseIncludeRefusesPublicSuffixes(t *testing.T) {
 		t.Errorf("exclusion: %v", err)
 	}
 }
+
+func TestBelow(t *testing.T) {
+	p := policy(t, []string{"example.com", "*.shop.example.org", "api.example.net", "10.0.0.0/8", "https://www.example.edu/app"}, []string{"*.example.com"})
+	for domain, want := range map[string]bool{
+		"example.com": false, "shop.example.org": true, "example.org": true, "eu.shop.example.org": true,
+		"example.net": true, "api.example.net": false, "le.net": false, "example.edu": true, "other.test": false,
+	} {
+		if got := p.Below(domain); got != want {
+			t.Errorf("Below(%s) = %v", domain, got)
+		}
+	}
+}

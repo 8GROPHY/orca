@@ -37,7 +37,7 @@ profiles:
 	if c.Workers != 9 || c.Output.Layout != "tree" || c.Output.Dir != "results" || !c.Output.ByTool {
 		t.Errorf("merged config %+v", c)
 	}
-	if s := c.Profiles["standard"]; s.Depth != 7 || s.Retries != 2 || len(s.Tools) != 3 {
+	if s := c.Profiles["standard"]; s.Depth != 7 || s.Retries != 2 || len(s.Tools) != 4 {
 		t.Errorf("standard %+v", s)
 	}
 	if m := c.Profiles["mine"]; len(m.Tools) != 1 || time.Duration(m.Timeout) != 45*time.Second || m.MaxRequestsPerHost != 5000 {

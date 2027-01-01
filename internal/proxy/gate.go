@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -197,6 +198,23 @@ func (g *Gate) dial(ctx context.Context, network, addr string) (net.Conn, error)
 		return nil, fmt.Errorf("no addresses for %s", host)
 	}
 	return nil, errors.Join(errs...)
+}
+
+// Resolves reports whether a host has an address that may be contacted. When
+// the DNS gives no clear answer, it says yes.
+func (g *Gate) Resolves(ctx context.Context, host string) bool {
+	if fixed, ok := g.cfg.Resolve[host]; ok {
+		host = fixed
+	}
+	ip, err := netip.ParseAddr(host)
+	ips := []netip.Addr{ip}
+	if err != nil {
+		if ips, err = g.lookup(ctx, "ip", host); err != nil {
+			var dns *net.DNSError
+			return !errors.As(err, &dns) || !dns.IsNotFound
+		}
+	}
+	return slices.ContainsFunc(ips, func(ip netip.Addr) bool { return g.checkAddr(ip).Allowed })
 }
 
 func (g *Gate) checkAddr(ip netip.Addr) scope.Decision {

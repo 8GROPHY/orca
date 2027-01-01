@@ -15,6 +15,7 @@ import (
 	"github.com/8GROPHY/orca/internal/adapter"
 	"github.com/8GROPHY/orca/internal/model"
 	"github.com/8GROPHY/orca/internal/proxy"
+	"github.com/8GROPHY/orca/internal/source"
 	"github.com/8GROPHY/orca/internal/store"
 	"github.com/8GROPHY/orca/internal/urlx"
 )
@@ -46,6 +47,7 @@ func (x *execution) runTask(ctx context.Context, t model.Task, slots chan struct
 		Lines: res.Lines, Findings: res.Findings, Unparsed: res.Unparsed, TimedOut: res.TimedOut,
 		Invalid: s.invalid, OutOfScope: s.rejected, Requests: t.Stats.Requests + s.requests, Shared: t.Stats.Shared + s.shared, Blocked: s.blocked, BudgetHit: s.budgetHit,
 		CPUMillis: res.CPU.Milliseconds(), MaxRSSKBytes: res.MaxRSSKBytes, Warnings: slices.Concat(s.warnings, res.Warnings),
+		Sources: res.Sources,
 	}
 	if ctx.Err() != nil {
 		if errors.Is(context.Cause(ctx), store.ErrLease) {
@@ -98,6 +100,10 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink, slots ch
 		for _, u := range t.URLs {
 			s.onlyNew[u] = true
 		}
+	} else if t.Tool == adapter.OSINT {
+		if err := x.question(ctx, t, &adapter.Spec{}); err != nil { // before it waits for a slot
+			return res, err
+		}
 	} else if err := x.checkSeed(t.Seed); err != nil {
 		return res, err
 	}
@@ -136,6 +142,19 @@ func (x *execution) execute(ctx context.Context, t model.Task, s *sink, slots ch
 	}
 	if t.Tool == adapter.Builtin {
 		return x.open(ctx, t, s)
+	}
+	if t.Tool == adapter.OSINT {
+		spec := adapter.Spec{Seed: seed, Timeout: time.Duration(x.profile.Timeout)}
+		if err := x.question(ctx, t, &spec); err != nil {
+			return res, err
+		}
+		res, err := x.Runner.Run(ctx, t.Tool, spec, s.finding)
+		for _, st := range res.Sources {
+			if st.State == source.StateAnswered || st.State == source.StateNothing || st.State == source.StatePartial {
+				s.answered++
+			}
+		}
+		return res, err
 	}
 	dir, err := os.MkdirTemp("", "orca-task-")
 	if err != nil {
@@ -260,7 +279,7 @@ type sink struct {
 	ctx  context.Context // survives interruption, so results are not lost
 
 	onlyNew  map[string]bool // see proxy.Hooks
-	answered int             // archive responses, set when a passive task ends
+	answered int             // archives or sources, set when a passive task ends
 	warnings []string
 	waited   time.Duration // for a free slot
 
@@ -277,6 +296,16 @@ type sink struct {
 func (s *sink) finding(f adapter.Finding) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if f.Asset != nil {
+		a := *f.Asset
+		a.Source = f.Source
+		d := s.x.checkHost(a.Host)
+		if a.InScope = d.Allowed; !d.Allowed {
+			a.Reason = d.Reason
+		}
+		s.batch.Assets = append(s.batch.Assets, a)
+		return s.maybeFlush()
+	}
 	u, err := urlx.Parse(f.URL)
 	if err != nil {
 		s.invalid++
@@ -380,7 +409,11 @@ func (s *sink) verdict(tool string, res adapter.Result) error {
 		return fmt.Errorf("%s timed out without results", tool)
 	}
 	if warnings := slices.Concat(s.warnings, res.Warnings); res.Findings == 0 && s.answered == 0 && len(warnings) > 0 {
-		return fmt.Errorf("no archive answered: %s", strings.Join(warnings, ", "))
+		who := "archive"
+		if tool == adapter.OSINT {
+			who = "source"
+		}
+		return fmt.Errorf("no %s answered: %s", who, strings.Join(warnings, ", "))
 	}
 	if adapter.IsActive(tool) && s.observed == 0 && !s.budgetHit && (tool != adapter.Builtin || res.Findings == 0) {
 		return errNoAnswer

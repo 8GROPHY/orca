@@ -200,7 +200,7 @@ func (s *SQLite) DeleteJob(ctx context.Context, jobSeq int64) error {
 		if lease.Valid && lease.Int64 >= ms(time.Now()) {
 			return ErrBusy
 		}
-		for _, table := range []string{"content_matches", "routes", "observations", "discoveries", "out_of_scope", "tasks", "targets"} {
+		for _, table := range []string{"content_matches", "routes", "observations", "discoveries", "out_of_scope", "surface", "tasks", "targets"} {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE job=?", jobSeq); err != nil {
 				return err
 			}
@@ -307,6 +307,14 @@ func (s *SQLite) Stats(ctx context.Context, jobSeq int64) (model.JobStats, error
 		(SELECT count(*) FROM (SELECT DISTINCT method, target FROM routes WHERE job=?1))
 		FROM x JOIN urls u ON u.id=x.url_id`, jobSeq).
 		Scan(&st.Discoveries, &st.UniqueURLs, &st.Endpoints, &st.Hosts, &st.MultiTool, &st.OutOfScope, &st.Routes)
+	if err != nil {
+		return st, err
+	}
+	err = s.r.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM (SELECT host FROM surface WHERE job=?1 AND in_scope UNION SELECT u.host FROM discoveries d JOIN urls u ON u.id=d.url_id WHERE d.job=?1)),
+		(SELECT count(DISTINCT host) FROM surface WHERE job=?1 AND NOT in_scope),
+		(SELECT count(*) FROM (SELECT DISTINCT host, address, port FROM surface WHERE job=?1 AND in_scope AND port>0))`, jobSeq).
+		Scan(&st.Names, &st.NamesOut, &st.Services)
 	if err != nil {
 		return st, err
 	}

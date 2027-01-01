@@ -17,7 +17,7 @@ import (
 // What became of a target host.
 const (
 	HostCrawled    = "crawled"
-	HostArchives   = "archives_only" // only passive tools were selected
+	HostArchives   = "archives_only" // only archives and other sources were asked
 	HostUnfinished = "unfinished"
 	HostFailed     = "failed"
 	HostNoAnswer   = "no_answer"
@@ -67,7 +67,11 @@ func Hosts(ctx context.Context, s store.Store, job model.Job) ([]Host, error) {
 		return nil, err
 	}
 	byHost := map[string][]model.Task{}
+	questions := map[string]model.Task{} // to external sources, which can be about a domain above the host
 	for _, t := range tasks {
+		if t.Tool == adapter.OSINT {
+			questions[t.Seed] = t
+		}
 		byHost[t.Host()] = append(byHost[t.Host()], t)
 	}
 	hosts := map[string]Host{}
@@ -82,7 +86,14 @@ func Hosts(ctx context.Context, s store.Store, job model.Job) ([]Host, error) {
 			continue
 		}
 		h := Host{Host: t.Host, URLs: urls[t.Host], Discovered: t.Kind == target.KindDiscovered}
-		h.Status, h.Detail = hostStatus(byHost[t.Host])
+		own := slices.Clone(byHost[t.Host])
+		for domain := t.Host; domain != ""; {
+			_, domain, _ = strings.Cut(domain, ".")
+			if x, ok := questions[domain]; ok {
+				own = append(own, x)
+			}
+		}
+		h.Status, h.Detail = hostStatus(own)
 		hosts[t.Host] = h
 	}
 	out := make([]Host, 0, len(hosts))

@@ -9,6 +9,7 @@ Every command also explains itself with `--help`, for example `orca recon --help
 | [`orca scope`](#orca-scope-add) | Manage, import and test a scope |
 | [`orca jobs`](#orca-jobs-list) | List, continue, stop and delete runs |
 | [`orca results`](#orca-results-top) | Search, compare and export results |
+| [`orca sources`](#orca-sources-list) | List and test the external data sources and their keys |
 | [`orca monitor`](#orca-monitor) | Repeat runs and report changes |
 | [`orca audit`](#orca-audit) | Show what ORCA did and refused |
 | [`orca doctor`](#orca-doctor) | Check the installation |
@@ -48,7 +49,7 @@ For `orca results urls`, `top`, `tree`, `wordlist`, `openapi` and `export`. If y
 | `--parameterized` | URLs with a query |
 | `--javascript` | Scripts |
 | `--match PATTERN` | URLs that match a regular expression |
-| `--tool NAME` | URLs that `katana`, `gospider`, `urlfinder` or `orca` found |
+| `--tool NAME` | URLs that `katana`, `gospider`, `urlfinder`, `osint` or `orca` found |
 | `--min-score N` | Endpoints with this score or more |
 | `--new` | Endpoints that no earlier run of the program saw |
 
@@ -91,11 +92,14 @@ orca recon --program acme --input targets.txt --tree --report
 | `--include-subdomains` | Also authorize all subdomains of the targets, when a program is created or with `--add-to-scope` |
 | `--add-to-scope` | Authorize the targets in a program that already exists |
 | `--profile NAME` | `quick`, `standard`, `deep` or your own |
-| `--tools NAMES` | `katana`, `gospider`, `urlfinder`, separated by commas |
+| `--tools NAMES` | `katana`, `gospider`, `urlfinder`, `osint`, separated by commas |
+| `--sources NAMES` | Ask only these [external sources](data-sources.md) or categories, separated by commas. Adds `osint` to the tools |
+| `--exclude-sources NAMES` | Do not ask these external sources or categories |
 | `--depth N` | How many links deep |
 | `--rate N` | Requests per second for each host |
 | `--timeout DURATION` | Time limit per tool and target, such as `10m` |
 | `--workers N` | Crawlers that run at the same time |
+| `--expand-hosts N` | How many discovered hosts in scope are crawled too. Default: the number of the profile |
 | `--probe` | Open each endpoint that was found but not opened, once and with GET |
 | `--headless` | Let Katana use an installed Chrome |
 | `--no-export` | Keep the results in the database only |
@@ -288,6 +292,25 @@ orca results routes --match "^(POST|PUT|DELETE)"
 
 Also: [choice of the run](#choice-of-the-run).
 
+## orca results assets
+
+Prints the hosts, addresses and ports that [external sources](data-sources.md#use-the-results) know. ORCA did not check them.
+
+```sh
+orca results assets --source shodan
+orca results assets --names > subdomains.txt
+```
+
+| Option | Meaning |
+|---|---|
+| `--names` | Print only the names of all hosts in scope, one per line, also of those that the crawlers found |
+| `--source NAME` | Only what this source knows |
+| `--all` | Also hosts that are not in scope |
+| `--host HOST` | Only this host |
+| `--domain DOMAIN` | Only this registered domain |
+
+Also: [choice of the run](#choice-of-the-run).
+
 ## orca results wordlist
 
 Prints a wordlist of the target's own names, the most frequent first.
@@ -336,6 +359,40 @@ orca results diff --program acme --min-score 30
 | `--host HOST`, `--domain DOMAIN` | Only this host or registered domain |
 | `--include-secrets` | Print sensitive values in full |
 
+## orca sources list
+
+Lists the [external data sources](data-sources.md), whether ORCA can ask them, and the names of their keys. It never shows a key.
+
+```sh
+orca sources list --missing
+```
+
+| Option | Meaning |
+|---|---|
+| `--ready` | Only sources that ORCA can ask now |
+| `--missing` | Only sources with a key that is not set |
+
+## orca sources check
+
+Asks sources about a domain to test them and their keys. Without a name, it asks all that are ready. The exit code is 1 if one fails.
+
+```sh
+orca sources check virustotal shodan
+```
+
+| Option | Meaning |
+|---|---|
+| `--domain DOMAIN` | Domain to ask about. Default: `example.com` |
+| `--timeout DURATION` | Time limit for each source. Default: `1m` |
+
+## orca sources template
+
+Prints a file with the names of all keys, to fill in.
+
+```sh
+orca sources template > .env
+```
+
 ## orca monitor
 
 Repeats the latest run of a program and reports what changed. [Chapter 7](monitoring.md#repeat-a-run) explains it.
@@ -371,7 +428,7 @@ orca audit --run RUN_ID
 
 ## orca doctor
 
-Checks the configuration, the database and the crawlers. The exit code is 1 if there is a problem.
+Checks the configuration, the database, the crawlers and the keys of external sources. The exit code is 1 if there is a problem.
 
 ```sh
 orca doctor

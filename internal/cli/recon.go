@@ -173,6 +173,8 @@ func (a *app) reconCmd() *cobra.Command {
 		timeout              time.Duration
 		subdomains, headless bool
 		addToScope, probe    bool
+		sources, without     []string
+		expand               int
 		of                   outputFlags
 	)
 	cmd := &cobra.Command{
@@ -192,6 +194,10 @@ ORCA reads the pages and scripts that the crawlers open. It finds endpoints that
 only code, source maps, forms and API descriptions name, and scores every
 endpoint; "orca results top" shows where to look first.
 
+The tool osint asks external sources, such as URL archives, certificate logs
+and passive DNS, what they know about the domain. It works without keys; more
+sources answer when you add some. See: orca sources list
+
 With --report, ORCA also writes a security report: endpoints sorted into groups
 such as authentication and administration, and patterns that deserve a check by
 hand.`,
@@ -200,6 +206,7 @@ hand.`,
   orca recon --target example.com --format txt,json
   orca recon --target example.com --tree --report
   orca recon --target example.com --report-format html,csv
+  orca recon --target example.com --include-subdomains --sources virustotal,certificates
   subfinder -d example.com -silent | orca recon --input - --tree
   orca recon --program example-program --input targets.txt --tree
   orca recon --target example.com --tools katana --include-subdomains`,
@@ -239,13 +246,27 @@ hand.`,
 			if set("workers") {
 				a.cfg.Workers = workers
 			}
+			if set("expand-hosts") {
+				p.ExpandHosts = expand
+			}
 			p.ProbeURLs = probeURLs(p, probe, set("probe"))
+			if len(sources) > 0 && !slices.Contains(p.Tools, adapter.OSINT) {
+				p.Tools = append(slices.Clone(p.Tools), adapter.OSINT)
+			}
 			if err := errors.Join(p.Validate(), a.cfg.Validate()); err != nil {
 				return &exitError{exitUsage, err}
 			}
 			runner, err := a.detect(ctx, p.Tools)
 			if err != nil {
 				return &exitError{exitUsage, err}
+			}
+			asked := 0
+			if runner.Sources != nil {
+				if p.Sources, asked, err = chooseSources(runner.Sources, p, sources, without); err != nil {
+					return &exitError{exitUsage, err}
+				}
+			} else if len(without) > 0 {
+				return usageError("--exclude-sources needs the tool %s", adapter.OSINT)
 			}
 
 			var ts []model.Target
@@ -281,6 +302,9 @@ hand.`,
 				}
 				if !a.json {
 					fmt.Fprintf(a.err, "Started %s for program %s (profile %s, scope revision %d)\n", job.ID, prog.Name, profileName, job.ScopeRevision)
+					if asked > 0 {
+						a.printSources(runner.Sources, asked)
+					}
 				}
 				return a.runJob(ctx, s, e, job, opts, of.noExport)
 			})
@@ -292,6 +316,9 @@ hand.`,
 	f.StringArrayVar(&inputs, "input", nil, "file with one target per line, a urls or hosts file from ORCA (any format), or - for standard input (repeatable)")
 	f.StringVar(&profileName, "profile", "", "quick, standard, deep or a custom profile")
 	f.StringSliceVar(&tools, "tools", nil, "comma-separated tools: "+strings.Join(adapter.Names(), ", "))
+	f.StringSliceVar(&sources, "sources", nil, "ask only these external sources or categories, separated by commas (default: all that can be asked; see orca sources list)")
+	f.StringSliceVar(&without, "exclude-sources", nil, "do not ask these external sources or categories")
+	f.IntVar(&expand, "expand-hosts", 0, "how many discovered hosts in scope are crawled too (default from the profile)")
 	f.IntVar(&depth, "depth", 0, "crawl depth")
 	f.Float64Var(&rate, "rate", 0, "requests per second per host")
 	f.DurationVar(&timeout, "timeout", 0, "time limit of each tool execution, for example 10m")
@@ -523,25 +550,39 @@ func (a *app) reportRejected(p model.Program, ts []model.Target, noExport bool, 
 // detect asks the tools for their versions and options, all at the same time.
 func (a *app) detect(ctx context.Context, tools []string) (engine.ToolRunner, error) {
 	own, _ := version()
-	r := engine.ToolRunner{adapter.Builtin: {Version: own}}
+	r := engine.ToolRunner{Tools: map[string]adapter.Info{adapter.Builtin: {Version: own}}}
+	if slices.Contains(tools, adapter.OSINT) {
+		var err error
+		if r.Sources, err = a.sources(nil); err != nil {
+			return r, err
+		}
+	}
 	infos, errs := make([]adapter.Info, len(tools)), make([]error, len(tools))
 	var wg sync.WaitGroup
 	for i, name := range tools {
 		wg.Go(func() {
-			ad, err := adapter.Get(name)
-			if err == nil {
-				infos[i], err = adapter.Detect(ctx, ad, a.cfg.Tools[name].Path)
-			}
-			errs[i] = err
+			infos[i], errs[i] = a.detectTool(ctx, name)
 		})
 	}
 	wg.Wait()
 	for i, name := range tools {
 		if errs[i] == nil {
-			r[name] = infos[i]
+			r.Tools[name] = infos[i]
 		}
 	}
 	return r, errors.Join(errs...)
+}
+
+func (a *app) detectTool(ctx context.Context, name string) (adapter.Info, error) {
+	ad, err := adapter.Get(name)
+	if err != nil {
+		return adapter.Info{}, err
+	}
+	if name == adapter.OSINT {
+		own, _ := version()
+		return adapter.Info{Name: name, Mode: ad.Mode(), Version: own}, nil
+	}
+	return adapter.Detect(ctx, ad, a.cfg.Tools[name].Path)
 }
 
 func (a *app) engine(s store.Store, r engine.Runner) *engine.Engine {
@@ -585,6 +626,7 @@ type runReport struct {
 	Details int            `json:"internal_details,omitempty"` // that the report lists
 	Hosts   map[string]int `json:"host_status"`                // number of hosts by outcome; the hosts file has each one
 	Stats   model.JobStats `json:"stats"`
+	Sources sourceSums     `json:"sources,omitempty"` // what external sources gave
 	Error   string         `json:"error,omitempty"`
 }
 
@@ -595,9 +637,14 @@ func (a *app) report(ctx context.Context, s store.Store, job model.Job) (r runRe
 		return r, err
 	}
 	hosts, err := export.Hosts(ctx, s, job)
+	if err != nil {
+		return r, err
+	}
 	for _, h := range hosts {
 		r.Hosts[h.Status]++
 	}
+	tasks, err := s.Tasks(ctx, job.Seq)
+	r.Sources = sumSources(tasks)
 	return r, err
 }
 
@@ -700,6 +747,10 @@ func (a *app) printReport(r runReport) {
 		fmt.Fprintf(w, "    %-11s %d\n", tool, st.URLsByTool[tool])
 	}
 	fmt.Fprintf(w, "  Multi-tool    %d URLs found by more than one tool\n", st.MultiTool)
+	if r.Sources != nil {
+		fmt.Fprintf(w, "  Sources       %s\n", r.Sources)
+		fmt.Fprintf(w, "  Known hosts   %d in scope, %d out of scope; %d services with a port\n", st.Names, st.NamesOut, st.Services)
+	}
 	if st.Routes > 0 {
 		fmt.Fprintf(w, "  In code       %d endpoints named by scripts, forms and API descriptions\n", st.Routes)
 	}

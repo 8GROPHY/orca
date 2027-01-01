@@ -104,3 +104,14 @@ func TestRedact(t *testing.T) {
 		}
 	}
 }
+
+func TestIsPublic(t *testing.T) {
+	for host, want := range map[string]bool{
+		"example.com": true, "a.b.example.co.uk": true, "me.github.io": true, "xn--bcher-kva.example.org": true,
+		"com": false, "co.uk": false, "github.io": false, "localhost": false, "db.corp.internal": false, "printer.local": false, "example.test": false,
+	} {
+		if got := IsPublic(host); got != want {
+			t.Errorf("IsPublic(%s) = %v", host, got)
+		}
+	}
+}

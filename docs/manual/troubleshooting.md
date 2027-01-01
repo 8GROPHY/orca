@@ -43,6 +43,10 @@ The first one checks the installation. The second one shows what each tool did a
 | `connection refused` on ports 443 and 80 | The website uses another port. Give the complete URL, such as `http://example.com:8080/` |
 | `private or reserved address without a CIDR rule` | The name leads to an internal address. [Add its range](scope.md#internal-systems) if you may test it |
 | `the name does not resolve` | The host does not exist, or your DNS does not know it |
+| `no source answered` | None of the [external sources](data-sources.md) could be reached, or all refused. `orca jobs status RUN_ID` has the reasons. Check your connection and keys with `orca sources check` |
+| `… of … sources failed: …` | A warning. The others answered. `orca jobs status RUN_ID` says why, for example a wrong key or a quota that is used up |
+| `the source … needs …` | You named a source whose key is not set. [Add it](data-sources.md#add-your-keys), or leave the source out |
+| `none of these sources can be asked without a key` | The same for a whole category |
 | `no archive answered` | URLFinder could not reach the web archives. Check your connection, wait, and use `orca jobs resume RUN_ID` |
 | `time limit reached` | The results so far are there. Allow more time with `--timeout 60m`, or start deeper in the site |
 | `request budget reached` | The host has received the number of requests that the profile allows. Use another profile, or change `max_requests_per_host` |
@@ -81,11 +85,11 @@ The first one checks the installation. The second one shows what each tool did a
 
 **Can a scan do harm?** Opening an address can trigger something, above all when you are logged in, and many requests can slow down a weak server. Exclude dangerous addresses and use a low rate.
 
-**Can I scan without contact to the target?** Yes, with `--tools urlfinder`. ORCA then asks only web archives.
+**Can I scan without contact to the target?** Yes, with `--tools urlfinder,osint`. ORCA then asks only web archives and other [external sources](data-sources.md).
 
 **Is a high score a vulnerability?** No. It says where to look first.
 
-**Where is my data?** In `.local/share/orca/orca.db` in your home directory, and in the folder `results`. ORCA sends nothing to anyone except requests to your targets, questions to web archives, and messages to the webhook that you configure.
+**Where is my data?** In `.local/share/orca/orca.db` in your home directory, and in the folder `results`. ORCA sends nothing to anyone except requests to your targets, questions about your target domains to web archives and the [external sources](data-sources.md#what-the-sources-learn), and messages to the webhook that you configure.
 
 **Can several computers share the work?** Not yet. This is planned; see the [roadmap](../../README.md#roadmap).
 
@@ -95,4 +99,4 @@ Open an [issue](https://github.com/8GROPHY/orca/issues) with the output of `orca
 
 ---
 
-[Command reference](commands.md) · [Manual](README.md)
+[Command reference](commands.md) · [Manual](README.md) · Next: [External data sources](data-sources.md)

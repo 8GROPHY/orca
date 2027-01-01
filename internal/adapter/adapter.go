@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/8GROPHY/orca/internal/model"
 )
 
 // Mode says whether a tool contacts the target.
@@ -39,6 +41,12 @@ type Spec struct {
 	ProxyURL    string // scope proxy for active tools, archive relay for passive ones
 	WorkDir     string // private temporary directory
 	Env         []string
+
+	// Only the tool osint uses these; see source.Question.
+	Subdomains bool
+	Sources    []string
+	Tools      []string
+	InScope    func(host string) bool
 }
 
 // Finding is one URL reported by a tool, before normalization.
@@ -46,6 +54,8 @@ type Finding struct {
 	URL    string
 	Source string
 	Parent string
+	// Asset is set instead of URL for a host that an external source knows.
+	Asset *model.Asset
 }
 
 // Adapter describes one external tool.

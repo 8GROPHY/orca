@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/8GROPHY/orca/internal/adapter"
+	"github.com/8GROPHY/orca/internal/source"
 	"github.com/8GROPHY/orca/internal/store"
 )
 
@@ -39,13 +40,23 @@ func (a *app) doctorCmd() *cobra.Command {
 			add("configuration", nil, path)
 			add("database", a.withStore(cmd.Context(), func(s store.Store) error { _, err := s.Programs(cmd.Context()); return err }), a.dbPath())
 			for _, name := range adapter.Names() {
-				ad, err := adapter.Get(name)
-				if err != nil {
-					return err
+				if name == adapter.OSINT {
+					continue
 				}
-				info, err := adapter.Detect(cmd.Context(), ad, a.cfg.Tools[name].Path)
+				info, err := a.detectTool(cmd.Context(), name)
 				add(name, err, fmt.Sprintf("%s at %s (%s)", info.Version, info.Path, info.Mode))
 			}
+			detail := ""
+			r, err := a.sources(nil)
+			if err == nil {
+				var usable []*source.Source
+				usable, err = r.Usable(nil, nil)
+				detail = fmt.Sprintf("%d of %d can be asked; see: orca sources list", len(usable), len(r.Sources()))
+				for _, w := range r.Keys().Warnings {
+					detail += "; " + w
+				}
+			}
+			add("external sources", err, detail)
 			chrome := "not found; only needed for --headless"
 			for _, n := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"} {
 				if p, err := exec.LookPath(n); err == nil {
@@ -54,7 +65,6 @@ func (a *app) doctorCmd() *cobra.Command {
 				}
 			}
 			add("chrome (optional)", nil, chrome)
-			var err error
 			if a.json {
 				err = a.printJSON(checks)
 			} else {

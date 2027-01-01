@@ -7,6 +7,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -122,7 +123,7 @@ func matcher(expr string) (*regexp.Regexp, error) {
 const filterHelp = "\n\nWithout --run, it uses the latest run. All filters that you give have to match."
 
 func (a *app) resultsCmd() *cobra.Command {
-	return group("results", "Search, compare and export results", a.exportCmd(), a.urlsCmd(), a.topCmd(), a.diffCmd(), a.routesCmd(), a.treeCmd(), a.wordlistCmd(), a.openAPICmd())
+	return group("results", "Search, compare and export results", a.exportCmd(), a.urlsCmd(), a.topCmd(), a.diffCmd(), a.assetsCmd(), a.routesCmd(), a.treeCmd(), a.wordlistCmd(), a.openAPICmd())
 }
 
 func (a *app) exportCmd() *cobra.Command {
@@ -310,6 +311,79 @@ Without --run, it uses the latest run.`,
 	f.StringVar(&match, "match", "", "only those whose method and address match this regular expression, in any case")
 	f.StringVar(&source, "source", "", "only from: javascript, source-map, form, api-description or graphql")
 	f.BoolVar(&secrets, "include-secrets", false, "print credentials and sensitive parameter values in plain text")
+	return cmd
+}
+
+func (a *app) assetsCmd() *cobra.Command {
+	var rf runFlags
+	var ff filterFlags
+	var src string
+	var all, names bool
+	cmd := &cobra.Command{
+		Use: "assets", Short: "Print the hosts, addresses and ports that external sources know", Args: cobra.NoArgs,
+		Long: `Print the hosts, addresses and ports that external sources know. ORCA did not
+check them, so a host may be gone and a port may be closed.
+
+With --names, it prints every hostname in scope that the run knows of, also from
+the crawlers, one per line.
+
+Without --run, it uses the latest run.`,
+		Example: `  orca results assets
+  orca results assets --source shodan
+  orca results assets --names`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if names && (all || src != "") {
+				return usageError("use --names without --all and --source")
+			}
+			return a.read(cmd, &rf, &ff, func(ctx context.Context, in *intel.Reader) error {
+				if names {
+					list, err := export.Names(ctx, in.Store, in.Job, in.Filter.Filter)
+					if err != nil {
+						return err
+					}
+					if a.json {
+						return a.printJSON(append([]string{}, list...))
+					}
+					for _, n := range list {
+						fmt.Fprintln(a.out, n)
+					}
+					return nil
+				}
+				list := []model.Asset{}
+				err := in.Store.EachAsset(ctx, in.Job.Seq, in.Filter.Filter, func(x model.Asset) error {
+					if (all || x.InScope) && (src == "" || slices.Contains(x.Sources, src)) {
+						list = append(list, x)
+					}
+					return nil
+				})
+				if err != nil {
+					return err
+				}
+				if a.json {
+					return a.printJSON(list)
+				}
+				return a.table("HOST\tADDRESS\tPORT\tDETAIL\tSOURCES\tSCOPE", func(w io.Writer) {
+					for _, x := range list {
+						port, scope := "", "in"
+						if x.Port > 0 {
+							port = strconv.Itoa(x.Port)
+						}
+						if !x.InScope {
+							scope = "out: " + x.Reason
+						}
+						fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", x.Host, x.Address, port, x.Detail, strings.Join(x.Sources, " "), scope)
+					}
+				})
+			})
+		},
+	}
+	rf.register(cmd)
+	f := cmd.Flags()
+	f.StringVar(&ff.f.Domain, "domain", "", "only this registered domain")
+	f.StringVar(&ff.f.Host, "host", "", "only this hostname")
+	f.StringVar(&src, "source", "", "only what this source knows, such as shodan")
+	f.BoolVar(&all, "all", false, "also hosts that are not in scope")
+	f.BoolVar(&names, "names", false, "print only the names of all hosts in scope, one per line")
 	return cmd
 }
 

@@ -28,8 +28,11 @@ profiles:
   # found but not opened; 0 turns this off, unless --probe asks for it.
   # share_pages: false makes every crawler request each page for itself.
   # New profiles start from "standard".
+  # sources chooses the external data sources, by name or category; without it,
+  # a run asks all that are ready.
   gentle:
-    tools: [katana]
+    tools: [katana, osint]
+    sources: [certificates, dns]
     rate_per_host: 1
     max_requests_per_host: 300
     timeout: 10m
@@ -45,6 +48,20 @@ programs:
     # Let the crawlers send POST, PUT, PATCH and DELETE requests. They can change
     # data on the target, so ORCA refuses them by default.
     # allow_write_methods: true
+
+# External data sources. Keys do not belong here: put them into the environment,
+# into .env in the current folder, or into a file of your own. .env.example has
+# all names.
+# sources:
+#   keys_file: ~/secrets/orca-keys.env   # instead of .env and keys.env
+#   disabled: [hudsonrock, search]       # names or categories
+#   limit: 100000                        # findings per source and domain
+#   timeout: 10m                         # per source and domain
+#   every: {virustotal: 1s}              # time between two requests
+#   custom:                              # any service that answers a GET request
+#     - name: our-inventory
+#       url: https://inventory.example.net/api/search?q={domain}
+#       headers: {Authorization: "Bearer ${INVENTORY_TOKEN}"}
 
 # How endpoints are scored. "orca results top" shows the reasons for a score.
 # The weights here are the built-in ones; name only those that you change. Rules

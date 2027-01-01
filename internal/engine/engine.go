@@ -17,6 +17,7 @@ import (
 	"github.com/8GROPHY/orca/internal/model"
 	"github.com/8GROPHY/orca/internal/proxy"
 	"github.com/8GROPHY/orca/internal/scope"
+	"github.com/8GROPHY/orca/internal/source"
 	"github.com/8GROPHY/orca/internal/store"
 	"github.com/8GROPHY/orca/internal/target"
 	"github.com/8GROPHY/orca/internal/urlx"
@@ -43,11 +44,14 @@ type Runner interface {
 	Run(ctx context.Context, tool string, spec adapter.Spec, emit func(adapter.Finding) error) (adapter.Result, error)
 }
 
-// ToolRunner runs installed tools.
-type ToolRunner map[string]adapter.Info
+// ToolRunner runs installed tools, and asks external sources.
+type ToolRunner struct {
+	Tools   map[string]adapter.Info
+	Sources *source.Runner // for the tool osint
+}
 
 // Version implements Runner.
-func (r ToolRunner) Version(tool string) string { return r[tool].Version }
+func (r ToolRunner) Version(tool string) string { return r.Tools[tool].Version }
 
 // Run implements Runner.
 func (r ToolRunner) Run(ctx context.Context, tool string, spec adapter.Spec, emit func(adapter.Finding) error) (adapter.Result, error) {
@@ -55,7 +59,10 @@ func (r ToolRunner) Run(ctx context.Context, tool string, spec adapter.Spec, emi
 	if err != nil {
 		return adapter.Result{}, adapter.Permanent(err)
 	}
-	return adapter.Run(ctx, a, r[tool].Path, spec, emit)
+	if tool == adapter.OSINT {
+		return r.ask(ctx, a, spec, emit)
+	}
+	return adapter.Run(ctx, a, r.Tools[tool].Path, spec, emit)
 }
 
 // Engine executes jobs on this machine.
@@ -151,6 +158,7 @@ func (e *Engine) Create(ctx context.Context, req Request) (model.Job, []model.Ta
 	now := time.Now()
 	origins := map[string][]string{}
 	passive := map[string]bool{}
+	var public []string // hosts to ask external sources about
 	accepted := 0
 	for i := range targets {
 		t := &targets[i]
@@ -195,7 +203,12 @@ func (e *Engine) Create(ctx context.Context, req Request) (model.Job, []model.Ta
 		if !passive[t.Host] && policy.CheckHost(t.Host).Allowed {
 			passive[t.Host] = true
 			for _, a := range tools {
-				if a.Mode() == adapter.Passive && a.Validate(planSpec(a, seed, t.Host)) == nil {
+				if a.Mode() != adapter.Passive || a.Validate(planSpec(a, seed, t.Host)) != nil {
+					continue
+				}
+				if a.Name() == adapter.OSINT {
+					public = append(public, t.Host)
+				} else {
 					tasks = append(tasks, model.Task{Tool: a.Name(), Seed: t.Host})
 				}
 			}
@@ -208,6 +221,9 @@ func (e *Engine) Create(ctx context.Context, req Request) (model.Job, []model.Ta
 		for _, s := range pickSeeds(policy, origin, urls) {
 			tasks = append(tasks, activeTasks(tools, s, s)...)
 		}
+	}
+	for _, d := range domains(public) {
+		tasks = append(tasks, model.Task{Tool: adapter.OSINT, Seed: d})
 	}
 	if len(tasks) == 0 {
 		return job, targets, fmt.Errorf("%w for the selected tools: passive tools need a whole host in scope", ErrNoTargets)

@@ -80,7 +80,8 @@ type Store interface {
 	AddTasks(ctx context.Context, jobSeq int64, targets []model.Target, tasks []model.Task) error
 
 	Ingest(ctx context.Context, jobSeq, programID int64, b model.Batch) error
-	// CandidateHosts lists discovered hosts that are not yet targets, best first.
+	// CandidateHosts lists discovered hosts that are not yet targets, best
+	// first. It includes hosts that only external sources know.
 	CandidateHosts(ctx context.Context, jobSeq int64, activeTools []string) ([]string, error)
 	// CandidateURLs lists in-scope URLs that were linked from another host and
 	// not opened yet, ordered by host and URL.
@@ -106,6 +107,9 @@ type Store interface {
 	// ordered by host, target and method. The filter applies to the page and to
 	// the host of the route.
 	Routes(ctx context.Context, jobSeq int64, f Filter) ([]model.Route, error)
+	// EachAsset streams what external sources know, ordered by host, address and
+	// port. A host without an address and a port stands for its name alone.
+	EachAsset(ctx context.Context, jobSeq int64, f Filter, fn func(model.Asset) error) error
 	// CommonAnswers lists the successful responses that many endpoints of a
 	// host share.
 	CommonAnswers(ctx context.Context, jobSeq int64) ([]model.CommonAnswer, error)

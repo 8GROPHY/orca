@@ -61,7 +61,8 @@ A profile says how much work a run does. The default is `standard`.
 | | `quick` | `standard` | `deep` |
 |---|---|---|---|
 | Good for | A first look | Most runs | A small scope that you want to know well |
-| Tools | Katana, URLFinder | All three | All three |
+| Crawlers and archives | Katana, URLFinder | All three | All three |
+| [External sources](data-sources.md) | Yes | Yes | Yes |
 | Crawl depth | 2 | 3 | 5 |
 | Requests per second and host | 5 | 10 | 10 |
 | Requests per host, at most | 500 | 5,000 | 50,000 |
@@ -81,10 +82,11 @@ You can change a profile or write your own in the [configuration](configuration.
 |---|---|
 | All crawlers of the profile | No option |
 | Only one crawler | `--tools katana` |
-| Only web archives, without contact to the target | `--tools urlfinder` |
-| No web archives, for example for internal systems | `--tools katana,gospider` |
+| Only archives and other sources, without contact to the target | `--tools urlfinder,osint` |
+| No third parties, for example for internal systems | `--tools katana,gospider` |
+| Only some external sources | `--sources archives,virustotal` or `--exclude-sources search` |
 
-GoSpider cannot crawl hosts without a normal domain name, such as `localhost`. URLFinder needs a complete host in scope, not only a path. If no selected tool can work on a target, ORCA skips it and says so.
+`osint` stands for the [external data sources](data-sources.md), such as certificate logs and passive DNS. GoSpider cannot crawl hosts without a normal domain name, such as `localhost`. URLFinder needs a complete host in scope, not only a path. If no selected tool can work on a target, ORCA skips it and says so.
 
 ## Limits
 
@@ -96,6 +98,7 @@ Programs often limit automated tools. These options replace the value of the pro
 | `--depth` | How many links deep the crawlers go, from 1 to 20 | `--depth 2` |
 | `--timeout` | Time limit for each tool and target, from 10 seconds to 24 hours | `--timeout 10m` |
 | `--workers` | Crawlers that run at the same time | `--workers 4` |
+| `--expand-hosts` | How many new hosts in scope are crawled too, `0` for none | `--expand-hosts 50` |
 
 The rate applies to all crawlers together. Two crawlers on one host share it.
 

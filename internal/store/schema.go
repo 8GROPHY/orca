@@ -25,6 +25,13 @@ CREATE TABLE routes (
   params TEXT NOT NULL, file TEXT NOT NULL, line INTEGER NOT NULL,
   PRIMARY KEY (job, url_id, source, method, target)
 ) STRICT, WITHOUT ROWID;
+`, `
+CREATE TABLE surface (
+  job INTEGER NOT NULL REFERENCES jobs(seq), host TEXT NOT NULL,
+  address TEXT NOT NULL, port INTEGER NOT NULL, source TEXT NOT NULL,
+  detail TEXT NOT NULL, in_scope INTEGER NOT NULL, reason TEXT NOT NULL,
+  PRIMARY KEY (job, host, address, port, source)
+) STRICT, WITHOUT ROWID;
 `}
 
 const schemaV1 = `

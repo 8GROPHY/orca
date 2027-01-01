@@ -45,7 +45,7 @@ var Weights = []Weight{
 	{"answered", 8, "answered with a page"},
 	{"protected", 6, "answered with 401 or 403, so it exists"},
 	{"only_in_code", 8, "only scripts or API descriptions name it"},
-	{"archive_only", 10, "only archives link to it, and it still answers"},
+	{"archive_only", 10, "only archives and other outside sources know it, and it still answers"},
 	{"new", 10, "no earlier run of the program saw it"},
 	{"static", -20, "is an image, a style sheet or a font"},
 	{"same_answer", -25, "gives the same answer as many other endpoints of the host"},
@@ -147,7 +147,7 @@ func (s *Scorer) score(e *Endpoint) {
 	case ok > 0:
 		add("answered", "answered with "+strconv.Itoa(ok))
 		if e.onlyInArchives() {
-			tag("archive_only", "only archives link to it, and it still answers")
+			tag("archive_only", "only archives and other outside sources know it, and it still answers")
 		}
 	case has(e.Statuses, 401, 403):
 		tag("protected", "answered with "+strconv.Itoa(first(e.Statuses, 401, 403))+", so it exists")
